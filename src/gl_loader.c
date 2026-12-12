@@ -1,5 +1,5 @@
 #ifdef JKK_GL_LOADED
-#error "gl.h already loaded"
+#error "already loaded"
 #else
 #define JKK_GL_LOADED
 #endif

@@ -24,11 +24,7 @@
 #define DECL_EXPORT
 #endif
 
-enum {
-    RD = 1 << 0,
-    WR = 1 << 1,
-    RW = RD | WR
-};
+enum {RD = 1, WR = 2};
 
 // NOTE(jkk):
 // X(Name, Address, Direction, b7, b6, b5, b4, b3, b2, b1, b0)
@@ -51,8 +47,8 @@ enum {
     X(Port81C55C,     0xBB, RD   , x7,         x6,        notDsr,    notCts,     BcrInput,   PrintBusy, Select,    ClkInput ) \
     X(PortTimerLow,   0xBC, RD|WR, TimerL7,    TimerL6,   TimerL5,   TimerL4,    TimerL3,    TimerL2,   TimerL1,   TimerL0  ) \
     X(PortTimerHigh,  0xBD, RD|WR, TimerMode1, TimerMode0,TimerH5,   TimerH4,    TimerH3,    TimerH2,   TimerH1,   TimerH0  ) \
-    X(PortUartData,   0xC8, RD|WR, UartData7,  UartData6, UartData5, UartData4,  UartData3,  UartData2, UartData1, UartData0  ) \
-    X(PortUartCmd,    0xD8,    WR, x7,         x6,        x5,        CalLenSelH, CalLenSelL, ParityInhb,OddEvenPar,StopBitSel) \
+    X(PortUartData,   0xC8, RD|WR, UartData7,  UartData6, UartData5, UartData4,  UartData3,  UartData2, UartData1, UartData0) \
+    X(PortUartCmd,    0xD8,    WR, x7,         x6,        x5,        CalLenSelH, CalLenSelL, ParityInhb,OddEvenPar,StopBitSel)\
     X(PortUartStat,   0xD8, RD   , LowPower,   x6,        x5,        TxBufEmpty, ParityErr,  FrameErr,  OverrunErr,DcdRd    ) \
     X(PortKeyIn,      0xE8, RD   , KeyData7,   KeyData6,  KeyData5,  KeyData4,   KeyData3,   KeyData2,  KeyData1,  KeyData0 ) \
     X(PortLcdCmd,     0xFE, RD|WR, x7,         x6,        x5,        x4,         x3,         x2,        x1,        x0       ) \
@@ -958,12 +954,12 @@ DECL_EXPORT int32_t run(int32_t t_state_goal) {
     int32_t t_states_executed = 0;
 
     while (t_states_executed < t_state_goal) {
+        t_states_executed += cpu8085_run(&g_pc.cpu, 1) + 1;
         // Stop execution immediately if we hit a breakpoint
         if (breakpoint_hit(g_pc.cpu.pc)) {
             update_canvas_buffer(&g_pc);
             return -1; // Special return value indicating execution paused
         }
-        t_states_executed += cpu8085_run(&g_pc.cpu, 1) + 1;
     }
 
     update_canvas_buffer(&g_pc);
@@ -1028,7 +1024,7 @@ typedef struct {
 #include "gl_loader.c"
 #include "debugger.c"
 
-static void handle_sdl_key(const SDL_KeyboardEvent *event) {
+static void handle_sdl_key(const SDL_KeyboardEvent *event, Debugger *dbg) {
     //      col0 col1 col2 col3 col4 col5 col6 col7
     //
     // row0   z    x    c    v    b    n    m    l
@@ -1134,6 +1130,19 @@ static void handle_sdl_key(const SDL_KeyboardEvent *event) {
 
         default:
             break;
+    }
+
+    if (event->type == SDL_EVENT_KEY_DOWN) {
+        switch (event->scancode) {
+            case SDL_SCANCODE_F7: dbg->input.run_pause = true; break;
+            case SDL_SCANCODE_F10: dbg->input.step_over = true; break;
+            case SDL_SCANCODE_F11:
+                if (event->mod & SDL_KMOD_SHIFT) dbg->input.step_out = true;
+                else                             dbg->input.step_into = true;
+                break;
+
+            default: break;
+        }
     }
 
     if (row != -1 && col != -1) {
@@ -1493,12 +1502,16 @@ int main(int argc, char* argv[]) {
     layout.lcd_top_ratio = 0.25;
     uint64_t last_time = SDL_GetTicksNS();
     int32_t t_states_excess = 0;
-    bool in_breakpoint = false;
 
     bool running = true;
     SDL_Event event;
 
+
+
     while (running) {
+
+        dbg.input = (DbgInput){0};
+
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
@@ -1509,7 +1522,7 @@ int main(int argc, char* argv[]) {
                         layout.debugger_enabled = !layout.debugger_enabled;
                     }
                     else {
-                        handle_sdl_key(&event.key);
+                        handle_sdl_key(&event.key, &dbg);
                     }
                 }
             }
@@ -1522,7 +1535,21 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        if (!in_breakpoint) {
+        if (dbg.input.run_pause) {
+            dbg.paused = !dbg.paused;
+        }
+
+        if (dbg.paused) {
+            if (dbg.input.step_into) {
+                step_into();
+                dbg_scroll_to_pc(&dbg);
+            }
+            else if (dbg.input.step_over) {
+                step_over();
+                dbg_scroll_to_pc(&dbg);
+            }
+        }
+        else {
             uint64_t current_time = SDL_GetTicksNS();
             double delta_time = (double)(current_time - last_time) / 1e9;
             if (delta_time > 0.1) delta_time = 0.1;
@@ -1534,7 +1561,7 @@ int main(int argc, char* argv[]) {
                 t_states_excess = run(t_state_goal);
                 if (t_states_excess < 0) {
                     t_states_excess = 0;
-                    in_breakpoint = true;
+                    dbg.paused = true;
                 }
             }
         }

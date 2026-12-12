@@ -515,11 +515,6 @@ static void op_rim(Cpu8085 *cpu) {
 #define VECTOR_RST65 0x0034
 #define VECTOR_RST55 0x002C
 
-// Added for INTR parsing
-#define RST_OPCODE_MASK 0xC7
-#define RST_BASE_OPCODE 0xC7
-#define RST_ADDR_MASK   0x38
-
 static uint32_t service_interrupts(Cpu8085 *cpu) {
     // 1. TRAP (NMI) - Highest Priority
     if (cpu->trap_asserted) {

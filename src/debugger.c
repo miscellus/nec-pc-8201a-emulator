@@ -370,7 +370,7 @@ typedef struct {
     uint32_t file_index;
     uint32_t line_start;
     uint32_t line_end;
-    bool break_point;
+    int32_t first_address;
 } DbgLine;
 
 typedef struct {
@@ -389,6 +389,13 @@ typedef struct {
 } DbgFile;
 
 typedef struct {
+    bool run_pause;
+    bool step_into;
+    bool step_out;
+    bool step_over;
+} DbgInput;
+
+typedef struct {
     Pc8201 *pc;
 
     FontAtlas font;
@@ -403,17 +410,24 @@ typedef struct {
     uint32_t file_count;
     uint32_t file_index; // Currently viewed file
 
+    DbgInput input;
+
+    bool paused; // If true, enables auto scroll to active line
     uint32_t scroll_line;
     uint32_t scroll_col;
 } Debugger;
+
+#define FIRST_ADDRESS_UNINITIALIZED -1
 
 static bool dbg_load_bin_debug_map(Debugger *dbg, const char *bin_path);
 
 static bool dbg_init(Debugger *dbg, Pc8201 *pc, const char *debug_map_path) {
     memset(dbg, 0, sizeof(*dbg));
-    dbg->pc = pc;
 
-    if (!debugger_load_font(&dbg->font, 24.0f, 512, 512)) {
+    dbg->pc = pc;
+    dbg->paused = false;
+
+    if (!debugger_load_font(&dbg->font, 20.0f, 512, 512)) {
         return false;
     }
     if (!glyph_renderer_init(&dbg->renderer, DEBUGGER_MAX_INSTANCES)) {
@@ -437,10 +451,7 @@ static void dbg_lines_free(DbgLines *ls) {
     ls->max_line_len = 0;
 }
 
-static bool dbg_lines_push(DbgLines *ls,
-                           uint32_t file_index,
-                           uint32_t line_start,
-                           uint32_t line_end) {
+static bool dbg_lines_push(DbgLines *ls, uint32_t file_index, uint32_t line_start, uint32_t line_end) {
     if (line_end < line_start) line_end = line_start;
 
     if (ls->line_count == ls->line_capacity) {
@@ -455,7 +466,7 @@ static bool dbg_lines_push(DbgLines *ls,
         .file_index = file_index,
         .line_start = line_start,
         .line_end = line_end,
-        .break_point = false,
+        .first_address = FIRST_ADDRESS_UNINITIALIZED,
     };
 
     size_t len = (size_t)(line_end - line_start);
@@ -613,33 +624,33 @@ static void dbg_draw_source(Debugger *dbg, float view_w, float view_h) {
     dbg_clamp_scroll_file(dbg, file, view_w, view_h);
     dbg->instance_count = 0;
 
-    uint32_t visible_rows = (dbg->font.line_h > 0.0f)
-        ? (uint32_t)(view_h / dbg->font.line_h) : 1u;
-    if (visible_rows < 1u) visible_rows = 1u;
-
-    uint32_t end_line = dbg->scroll_line + visible_rows;
-    if (end_line > (uint32_t)file->lines.line_count) {
-        end_line = (uint32_t)file->lines.line_count;
-    }
+    uint32_t visible_rows = (uint32_t)(view_h / dbg->font.line_h);
+    uint32_t start_line = dbg->scroll_line - visible_rows / 2;
 
     float gutter_x = 8.0f;
     float text_x   = dbg->font.glyph_w * 4.0f;
     float max_x    = view_w - 8.0f;
 
-    for (uint32_t row = 0; row < (end_line - dbg->scroll_line); ++row) {
-        uint32_t line_idx = dbg->scroll_line + row;
+    for (uint32_t row = 0; row < visible_rows; ++row) {
+        uint32_t line_idx = start_line + row;
+
+        if (line_idx >= file->lines.line_count) {
+            continue;
+        }
+
         const DbgLine *line = &file->lines.items[line_idx];
         float row_y = (float)row * dbg->font.line_h;
 
-        if (line->break_point) {
+        if (dbg->pc->breakpoints[line->first_address] == BP_PERM) {
             push_text_line(&dbg->font, dbg->instances, &dbg->instance_count,
                            DEBUGGER_MAX_INSTANCES, "*",
                            gutter_x, row_y, text_x,
                            1.0f, 0.25f, 0.25f, 1.0f);
         }
 
-        if ((size_t)line->line_start <= (size_t)line->line_end &&
-            (size_t)line->line_end <= file->size) {
+        if ((size_t)line->line_start <= (size_t)line->line_end && (size_t)line->line_end <= file->size) {
+
+            float blue = line_idx == dbg->scroll_line ? 0.2f : 0.95f;
             size_t len = (size_t)(line->line_end - line->line_start);
             push_source_slice(&dbg->font, dbg->instances, &dbg->instance_count,
                               DEBUGGER_MAX_INSTANCES,
@@ -647,7 +658,7 @@ static void dbg_draw_source(Debugger *dbg, float view_w, float view_h) {
                               len,
                               dbg->scroll_col,
                               text_x, row_y, max_x,
-                              0.90f, 0.92f, 0.95f, 1.0f);
+                              0.90f, 0.92f, blue, 1.0f);
         }
     }
 
@@ -657,6 +668,10 @@ static void dbg_draw_source(Debugger *dbg, float view_w, float view_h) {
                         dbg->font.texture,
                         view_w,
                         view_h);
+}
+
+static void dbg_scroll_to_pc(Debugger *dbg) {
+    dbg->scroll_line = dbg->pc->address_to_line[dbg->pc->cpu.pc].s.line_number;
 }
 
 static void dbg_handle_event(Debugger *dbg, const SDL_Event *event, FloatRect area) {
@@ -673,7 +688,7 @@ static void dbg_handle_event(Debugger *dbg, const SDL_Event *event, FloatRect ar
         }
 
         SDL_Keymod mods = SDL_GetModState();
-        int v_delta = -(int)(event->wheel.y * 3.0f);
+        int v_delta = -(int)(event->wheel.y * 6.0f);
         int h_delta = -(int)(event->wheel.x * 6.0f);
 
         if (mods & SDL_KMOD_SHIFT) {
@@ -690,18 +705,22 @@ static void dbg_handle_event(Debugger *dbg, const SDL_Event *event, FloatRect ar
     else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_LEFT) {
         float mx = event->button.x;
         float my = event->button.y;
-        if (mx < area.x || mx > area.x + area.w ||
-            my < area.y || my > area.y + area.h) {
+        if (!PointInsideFloatRect(mx, my, area)) {
             return;
         }
 
         if (dbg->font.line_h <= 0.0f) return;
+
+        uint32_t visible_rows = (uint32_t)(area.h / dbg->font.line_h);
         uint32_t clicked_row = (uint32_t)((my - area.y) / dbg->font.line_h);
+        clicked_row -= visible_rows / 2;
         uint32_t line_idx = dbg->scroll_line + clicked_row;
 
-        if (line_idx < (uint32_t)file->lines.line_count) {
-            file->lines.items[line_idx].break_point = !file->lines.items[line_idx].break_point;
-        }
+        if (line_idx >= (uint32_t)file->lines.line_count) return;
+
+        uint16_t addr = (uint16_t)file->lines.items[line_idx].first_address;
+        uint8_t *bp = &g_pc.breakpoints[addr];
+        *bp = (*bp == BP_PERM) ? BP_NONE : BP_PERM;
     }
 }
 
@@ -791,15 +810,20 @@ static bool dbg_load_bin_debug_map(Debugger *dbg, const char *bin_path) {
         uint16_t file_id = br_u16_le(&r);
         uint16_t line_index = br_u16_le(&r);
         if (!r.ok) break;
+        if ((uint32_t)file_id >= dbg->file_count) continue;
 
-        if ((uint32_t)file_id < dbg->file_count) {
-            const DbgFile *f = &dbg->files[file_id];
-            if (f->data && (size_t)line_index < f->lines.line_count) {
-                DebuggerLoc loc = {0};
-                loc.s.file_index = file_id;
-                loc.s.line_number = line_index;
-                dbg->pc->address_to_line[addr] = loc;
-            }
+        DbgFile *file = &dbg->files[file_id];
+        if (!file->data) continue;
+        if ((size_t)line_index >= file->lines.line_count) continue;
+
+        DebuggerLoc loc = {0};
+        loc.s.file_index = file_id;
+        loc.s.line_number = line_index;
+        dbg->pc->address_to_line[addr] = loc;
+
+        DbgLine *line = &file->lines.items[line_index];
+        if (line->first_address == -1) {
+            line->first_address = addr;
         }
     }
 
