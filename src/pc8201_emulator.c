@@ -1015,7 +1015,11 @@ static inline bool PointInsideFloatRect(float x, float y, FloatRect rect) {
 }
 
 typedef struct {
-    float lcd_top_ratio;   /* Fraction of window height reserved for top LCD area, e.g. 0.28f */
+    bool is_y;
+    float percentage;
+} LayAxisSplit;
+
+typedef struct {
     IntRect lcd_rect;
     IntRect code_rect;
     IntRect reg_rect;
@@ -1290,17 +1294,17 @@ static Layout compute_layout(bool debugger_enabled, int window_w, int window_h) 
         int vw = (int)((float)SCREEN_WIDTH * scale);
         int vh = (int)((float)SCREEN_HEIGHT * scale);
 
-        layout.lcd_top_ratio = 1.0f;
         layout.lcd_rect.w = vw;
         layout.lcd_rect.h = vh;
         layout.lcd_rect.x = (window_w - vw) / 2;
         layout.lcd_rect.y = (window_h - vh) / 2;
     }
     else {
-        layout.lcd_top_ratio = 0.25f;
+        int column_l_w = window_w * 2 / 3;
+        int column_r_w = window_w - column_l_w;
 
         /* Debugger mode: LCD at TOP of window, source viewer fills BOTTOM */
-        int top_band_h = (int)((float)window_h * layout.lcd_top_ratio);
+        int top_band_h = window_h / 4;
         if (top_band_h < SCREEN_HEIGHT) {
             top_band_h = (SCREEN_HEIGHT < window_h) ? SCREEN_HEIGHT : window_h;
         }
@@ -1308,19 +1312,20 @@ static Layout compute_layout(bool debugger_enabled, int window_w, int window_h) 
         if (bottom_band_h < 0) bottom_band_h = 0;
 
         /* Letterbox LCD inside the top band, centered horizontally and vertically in that band */
-        float scale_w = (float)window_w / (float)SCREEN_WIDTH;
+        float scale_w = (float)column_l_w / (float)SCREEN_WIDTH;
         float scale_h = (float)top_band_h / (float)SCREEN_HEIGHT;
         float scale = (scale_w < scale_h) ? scale_w : scale_h;
         if (scale <= 0.0f) scale = 1.0f;
 
         int lcd_w = (int)((float)SCREEN_WIDTH * scale);
         int lcd_h = (int)((float)SCREEN_HEIGHT * scale);
-        int lcd_x = (window_w - lcd_w) / 2;
+        int lcd_x = 0.0f; //(column_l_w - lcd_w) / 2;
         /* Top of screen in GL coords is window_h; top band sits from (window_h - top_band_h) to window_h */
         int lcd_y = (window_h - top_band_h) + (top_band_h - lcd_h) / 2;
 
         layout.lcd_rect = (IntRect){lcd_x, lcd_y, lcd_w, lcd_h};
-        layout.code_rect = (IntRect){0, 0, window_w, bottom_band_h};
+        layout.code_rect = (IntRect){0, 0, column_l_w, bottom_band_h};
+        layout.reg_rect = (IntRect){lcd_x + lcd_w, 0, column_r_w, window_h};
     }
 
     return layout;
@@ -1520,7 +1525,6 @@ int main(int argc, char* argv[]) {
 
         Layout layout = compute_layout(dbg.debugger_enabled, window_w, window_h);
 
-
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
@@ -1605,6 +1609,9 @@ int main(int argc, char* argv[]) {
         if (dbg.debugger_enabled && layout.code_rect.h > 0) {
             glViewport(layout.code_rect.x, layout.code_rect.y, layout.code_rect.w, layout.code_rect.h);
             dbg_draw_source(&dbg, (float)layout.code_rect.w, (float)layout.code_rect.h);
+
+            glViewport(layout.reg_rect.x, layout.reg_rect.y, layout.reg_rect.w, layout.reg_rect.h);
+            dbg_draw_registers(&dbg, (float)layout.reg_rect.w, (float)layout.reg_rect.h);
         }
 
         SDL_GL_SwapWindow(window);

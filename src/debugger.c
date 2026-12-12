@@ -428,7 +428,7 @@ static bool dbg_init(Debugger *dbg, Pc8201 *pc, const char *debug_map_path) {
     dbg->pc = pc;
     dbg->paused = false;
 
-    if (!debugger_load_font(&dbg->font, 20.0f, 512, 512)) {
+    if (!debugger_load_font(&dbg->font, 24.0f, 512, 512)) {
         return false;
     }
     if (!glyph_renderer_init(&dbg->renderer, DEBUGGER_MAX_INSTANCES)) {
@@ -542,10 +542,7 @@ static uint32_t dbg_clamp_u32(uint32_t v, uint32_t lo, uint32_t hi) {
 }
 
 static void push_source_slice(
-    const FontAtlas *atlas,
-    GlyphInstance *out_instances,
-    size_t *out_count,
-    size_t max_instances,
+    Debugger *dbg,
     const char *text,
     size_t len,
     uint32_t scroll_col,
@@ -554,6 +551,11 @@ static void push_source_slice(
     float max_x,
     float r, float g, float b, float a) {
     if (!text || (size_t)scroll_col >= len) return;
+
+    const FontAtlas *atlas = &dbg->font;
+    GlyphInstance *out_instances = dbg->instances;
+    size_t *out_count = &dbg->instance_count;
+    size_t max_instances = DEBUGGER_MAX_INSTANCES;
 
     float cursor_x = start_x;
     float baseline_y = row_top_y + atlas->pixel_height;
@@ -653,8 +655,7 @@ static void dbg_draw_source(Debugger *dbg, float view_w, float view_h) {
 
             float blue = line_idx == dbg->scroll_line ? 0.2f : 0.95f;
             size_t len = (size_t)(line->line_end - line->line_start);
-            push_source_slice(&dbg->font, dbg->instances, &dbg->instance_count,
-                              DEBUGGER_MAX_INSTANCES,
+            push_source_slice(dbg,
                               (const char *)file->data + line->line_start,
                               len,
                               dbg->scroll_col,
@@ -669,6 +670,60 @@ static void dbg_draw_source(Debugger *dbg, float view_w, float view_h) {
                         dbg->font.texture,
                         view_w,
                         view_h);
+}
+
+static void dbg_draw_registers(Debugger *dbg, float view_w, float view_h) {
+    if (!dbg || !dbg->initialized) return;
+
+    Cpu8085 *cpu = &dbg->pc->cpu;
+
+    static char buf[512] = {0};
+    float text_x   = dbg->font.glyph_w * 4.0f;
+    float max_x    = view_w - 8.0f;
+    float row_y    = 5 * dbg->font.line_h;
+    int len;
+
+    dbg->instance_count = 0;
+
+    len = snprintf(buf, sizeof(buf), "A: %02X", cpu->a);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+
+    row_y += dbg->font.line_h;
+    len = snprintf(buf, sizeof(buf), "BC: %04X  B: %02X C: %02X", ((uint16_t)cpu->b << 8) | cpu->c, cpu->b, cpu->c);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+
+    row_y += dbg->font.line_h;
+    len = snprintf(buf, sizeof(buf), "DE: %04X  D: %02X E: %02X", ((uint16_t)cpu->d << 8) | cpu->e, cpu->d, cpu->e);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+
+    row_y += dbg->font.line_h;
+    len = snprintf(buf, sizeof(buf), "HL: %04X  H: %02X L: %02X", ((uint16_t)cpu->h << 8) | cpu->l, cpu->h, cpu->l);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+
+    row_y += dbg->font.line_h;
+    len = snprintf(buf, sizeof(buf), "PC: %04X", cpu->pc);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+
+    row_y += dbg->font.line_h;
+    len = snprintf(buf, sizeof(buf), "SP: %04X", cpu->sp);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);    row_y += dbg->font.line_h;
+
+    row_y += dbg->font.line_h;
+    len = snprintf(buf, sizeof(buf), "S: %c  Z: %c  AC: %c  P: %c  CY: %c",
+        (cpu->flags.cy) ? '1' : '0',
+        (cpu->flags.p)  ? '1' : '0',
+        (cpu->flags.ac) ? '1' : '0',
+        (cpu->flags.z)  ? '1' : '0',
+        (cpu->flags.s)  ? '1' : '0');
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+
+    glyph_renderer_draw(&dbg->renderer,
+                        dbg->instances,
+                        dbg->instance_count,
+                        dbg->font.texture,
+                        view_w,
+                        view_h);
+
 }
 
 static void dbg_scroll_to_pc(Debugger *dbg) {
@@ -690,7 +745,7 @@ static void dbg_handle_event(Debugger *dbg, const SDL_Event *event, FloatRect ar
 
         SDL_Keymod mods = SDL_GetModState();
         int v_delta = -(int)(event->wheel.y * 6.0f);
-        int h_delta = -(int)(event->wheel.x * 6.0f);
+        int h_delta = (int)(event->wheel.x * 6.0f);
 
         if (mods & SDL_KMOD_SHIFT) {
             h_delta = -(int)(event->wheel.y * 6.0f);
