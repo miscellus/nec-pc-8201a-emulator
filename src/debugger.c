@@ -412,6 +412,7 @@ typedef struct {
 
     DbgInput input;
 
+    bool debugger_enabled;
     bool paused; // If true, enables auto scroll to active line
     uint32_t scroll_line;
     uint32_t scroll_col;

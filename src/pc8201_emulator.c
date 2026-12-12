@@ -1015,10 +1015,11 @@ static inline bool PointInsideFloatRect(float x, float y, FloatRect rect) {
 }
 
 typedef struct {
-    bool debugger_enabled;
     float lcd_top_ratio;   /* Fraction of window height reserved for top LCD area, e.g. 0.28f */
     IntRect lcd_rect;
     IntRect code_rect;
+    IntRect reg_rect;
+    IntRect mem_rect;
 } Layout;
 
 #include "gl_loader.c"
@@ -1274,11 +1275,13 @@ uint8_t *read_entire_file(const char *path, size_t *out_size) {
     return data;
 }
 
-static void compute_layout(Layout *layout, int window_w, int window_h) {
+static Layout compute_layout(bool debugger_enabled, int window_w, int window_h) {
     if (window_w < 1) window_w = 1;
     if (window_h < 1) window_h = 1;
 
-    if (!layout->debugger_enabled) {
+    Layout layout = {0};
+
+    if (!debugger_enabled) {
         /* Normal mode: letterboxed LCD centered across the full window */
         float scale_w = (float)window_w / (float)SCREEN_WIDTH;
         float scale_h = (float)window_h / (float)SCREEN_HEIGHT;
@@ -1287,37 +1290,40 @@ static void compute_layout(Layout *layout, int window_w, int window_h) {
         int vw = (int)((float)SCREEN_WIDTH * scale);
         int vh = (int)((float)SCREEN_HEIGHT * scale);
 
-        layout->lcd_rect.w = vw;
-        layout->lcd_rect.h = vh;
-        layout->lcd_rect.x = (window_w - vw) / 2;
-        layout->lcd_rect.y = (window_h - vh) / 2;
+        layout.lcd_top_ratio = 1.0f;
+        layout.lcd_rect.w = vw;
+        layout.lcd_rect.h = vh;
+        layout.lcd_rect.x = (window_w - vw) / 2;
+        layout.lcd_rect.y = (window_h - vh) / 2;
+    }
+    else {
+        layout.lcd_top_ratio = 0.25f;
 
-        layout->code_rect = (IntRect){0, 0, 0, 0};
-        return;
+        /* Debugger mode: LCD at TOP of window, source viewer fills BOTTOM */
+        int top_band_h = (int)((float)window_h * layout.lcd_top_ratio);
+        if (top_band_h < SCREEN_HEIGHT) {
+            top_band_h = (SCREEN_HEIGHT < window_h) ? SCREEN_HEIGHT : window_h;
+        }
+        int bottom_band_h = window_h - top_band_h;
+        if (bottom_band_h < 0) bottom_band_h = 0;
+
+        /* Letterbox LCD inside the top band, centered horizontally and vertically in that band */
+        float scale_w = (float)window_w / (float)SCREEN_WIDTH;
+        float scale_h = (float)top_band_h / (float)SCREEN_HEIGHT;
+        float scale = (scale_w < scale_h) ? scale_w : scale_h;
+        if (scale <= 0.0f) scale = 1.0f;
+
+        int lcd_w = (int)((float)SCREEN_WIDTH * scale);
+        int lcd_h = (int)((float)SCREEN_HEIGHT * scale);
+        int lcd_x = (window_w - lcd_w) / 2;
+        /* Top of screen in GL coords is window_h; top band sits from (window_h - top_band_h) to window_h */
+        int lcd_y = (window_h - top_band_h) + (top_band_h - lcd_h) / 2;
+
+        layout.lcd_rect = (IntRect){lcd_x, lcd_y, lcd_w, lcd_h};
+        layout.code_rect = (IntRect){0, 0, window_w, bottom_band_h};
     }
 
-    /* Debugger mode: LCD at TOP of window, source viewer fills BOTTOM */
-    int top_band_h = (int)((float)window_h * layout->lcd_top_ratio);
-    if (top_band_h < SCREEN_HEIGHT) {
-        top_band_h = (SCREEN_HEIGHT < window_h) ? SCREEN_HEIGHT : window_h;
-    }
-    int bottom_band_h = window_h - top_band_h;
-    if (bottom_band_h < 0) bottom_band_h = 0;
-
-    /* Letterbox LCD inside the top band, centered horizontally and vertically in that band */
-    float scale_w = (float)window_w / (float)SCREEN_WIDTH;
-    float scale_h = (float)top_band_h / (float)SCREEN_HEIGHT;
-    float scale = (scale_w < scale_h) ? scale_w : scale_h;
-    if (scale <= 0.0f) scale = 1.0f;
-
-    int lcd_w = (int)((float)SCREEN_WIDTH * scale);
-    int lcd_h = (int)((float)SCREEN_HEIGHT * scale);
-    int lcd_x = (window_w - lcd_w) / 2;
-    /* Top of screen in GL coords is window_h; top band sits from (window_h - top_band_h) to window_h */
-    int lcd_y = (window_h - top_band_h) + (top_band_h - lcd_h) / 2;
-
-    layout->lcd_rect = (IntRect){lcd_x, lcd_y, lcd_w, lcd_h};
-    layout->code_rect = (IntRect){0, 0, window_w, bottom_band_h};
+    return layout;
 }
 
 #define arg_shift(argc, argv) ((argc) > 0 ? (--(argc), *(argv)++) : NULL)
@@ -1498,8 +1504,6 @@ int main(int argc, char* argv[]) {
     glUniform3f(glGetUniformLocation(shaderProgram, "u_colorPixel"),   41.f/255.f,  42.0f/255.f,  40.f/255.f);
     glUniform3f(glGetUniformLocation(shaderProgram, "u_colorShadow"), 129.f/255.f, 130.0f/255.f, 124.f/255.f);
 
-    Layout layout = {0};
-    layout.lcd_top_ratio = 0.25;
     uint64_t last_time = SDL_GetTicksNS();
     int32_t t_states_excess = 0;
 
@@ -1509,8 +1513,13 @@ int main(int argc, char* argv[]) {
 
 
     while (running) {
-
         dbg.input = (DbgInput){0};
+
+        int window_w, window_h;
+        SDL_GetWindowSizeInPixels(window, &window_w, &window_h);
+
+        Layout layout = compute_layout(dbg.debugger_enabled, window_w, window_h);
+
 
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
@@ -1519,14 +1528,14 @@ int main(int argc, char* argv[]) {
             else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
                 if (!event.key.repeat) {
                     if (event.key.key == SDLK_F12 && event.type == SDL_EVENT_KEY_DOWN) {
-                        layout.debugger_enabled = !layout.debugger_enabled;
+                        dbg.debugger_enabled = !dbg.debugger_enabled;
                     }
                     else {
                         handle_sdl_key(&event.key, &dbg);
                     }
                 }
             }
-            else if (layout.debugger_enabled && layout.code_rect.h > 0) {
+            else if (dbg.debugger_enabled && layout.code_rect.h > 0) {
                 int win_w = 0, win_h = 0;
                 SDL_GetWindowSizeInPixels(window, &win_w, &win_h);
                 float code_top_y = (float)(win_h - (layout.code_rect.y + layout.code_rect.h));
@@ -1569,11 +1578,6 @@ int main(int argc, char* argv[]) {
         // Audio
         update_audio(&g_pc, audio_stream);
 
-        int window_w, window_h;
-        SDL_GetWindowSizeInPixels(window, &window_w, &window_h);
-
-        compute_layout(&layout, window_w, window_h);
-
         // Clear the ENTIRE window to black before drawing the restricted viewport
         // (We enable the scissor test briefly to clear outside the glViewport boundaries)
         glDisable(GL_SCISSOR_TEST);
@@ -1598,7 +1602,7 @@ int main(int argc, char* argv[]) {
         glBindVertexArray(VAO);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-        if (layout.debugger_enabled && layout.code_rect.h > 0) {
+        if (dbg.debugger_enabled && layout.code_rect.h > 0) {
             glViewport(layout.code_rect.x, layout.code_rect.y, layout.code_rect.w, layout.code_rect.h);
             dbg_draw_source(&dbg, (float)layout.code_rect.w, (float)layout.code_rect.h);
         }
