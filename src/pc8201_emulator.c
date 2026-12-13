@@ -1029,7 +1029,7 @@ typedef struct {
 #include "gl_loader.c"
 #include "debugger.c"
 
-static void handle_sdl_key(const SDL_KeyboardEvent *event, Debugger *dbg) {
+static void handle_sdl_key(const SDL_KeyboardEvent *event, Dbg *dbg) {
     //      col0 col1 col2 col3 col4 col5 col6 col7
     //
     // row0   z    x    c    v    b    n    m    l
@@ -1458,7 +1458,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    Debugger dbg = {0};
+    Dbg dbg = {0};
 
     if (dbg_map_path) {
         dbg_init(&dbg, &g_pc, dbg_map_path);
@@ -1561,6 +1561,10 @@ int main(int argc, char* argv[]) {
                 step_over();
                 dbg_scroll_to_pc(&dbg);
             }
+            else if (dbg.input.step_out) {
+                set_step_out_breakpoint();
+                dbg.paused = false;
+            }
         }
         else {
             uint64_t current_time = SDL_GetTicksNS();
@@ -1575,6 +1579,7 @@ int main(int argc, char* argv[]) {
                 if (t_states_excess < 0) {
                     t_states_excess = 0;
                     dbg.paused = true;
+                    dbg_scroll_to_pc(&dbg);
                 }
             }
         }
@@ -1600,8 +1605,7 @@ int main(int argc, char* argv[]) {
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT,
-                        GL_RGBA, GL_UNSIGNED_BYTE, get_canvas_buffer());
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, get_canvas_buffer());
 
         glBindVertexArray(VAO);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -1612,6 +1616,8 @@ int main(int argc, char* argv[]) {
 
             glViewport(layout.reg_rect.x, layout.reg_rect.y, layout.reg_rect.w, layout.reg_rect.h);
             dbg_draw_registers(&dbg, (float)layout.reg_rect.w, (float)layout.reg_rect.h);
+
+            // TODO(jkk): Memory view
         }
 
         SDL_GL_SwapWindow(window);

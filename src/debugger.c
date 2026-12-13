@@ -416,19 +416,19 @@ typedef struct {
     bool paused; // If true, enables auto scroll to active line
     uint32_t scroll_line;
     uint32_t scroll_col;
-} Debugger;
+} Dbg;
 
 #define FIRST_ADDRESS_UNINITIALIZED -1
 
-static bool dbg_load_bin_debug_map(Debugger *dbg, const char *bin_path);
+static bool dbg_load_bin_debug_map(Dbg *dbg, const char *bin_path);
 
-static bool dbg_init(Debugger *dbg, Pc8201 *pc, const char *debug_map_path) {
+static bool dbg_init(Dbg *dbg, Pc8201 *pc, const char *debug_map_path) {
     memset(dbg, 0, sizeof(*dbg));
 
     dbg->pc = pc;
     dbg->paused = false;
 
-    if (!debugger_load_font(&dbg->font, 24.0f, 512, 512)) {
+    if (!debugger_load_font(&dbg->font, 21.0f, 512, 512)) {
         return false;
     }
     if (!glyph_renderer_init(&dbg->renderer, DEBUGGER_MAX_INSTANCES)) {
@@ -477,9 +477,9 @@ static bool dbg_lines_push(DbgLines *ls, uint32_t file_index, uint32_t line_star
     return true;
 }
 
-static int32_t dbg_add_file(Debugger *dbg, const char *path, const uint8_t *raw, uint32_t size) {
+static int32_t dbg_add_file(Dbg *dbg, const char *path, const uint8_t *raw, uint32_t size) {
     if (!dbg || dbg->file_count >= DEBUGGER_MAX_FILES) {
-        SDL_Log("Debugger reached DEBUGGER_MAX_FILES (%d); cannot load '%s'", DEBUGGER_MAX_FILES, path ? path : "(null)");
+        SDL_Log("Dbg reached DEBUGGER_MAX_FILES (%d); cannot load '%s'", DEBUGGER_MAX_FILES, path ? path : "(null)");
         return -1;
     }
 
@@ -520,7 +520,7 @@ static int32_t dbg_add_file(Debugger *dbg, const char *path, const uint8_t *raw,
     return (int32_t)file_idx;
 }
 
-static void dbg_free(Debugger *dbg) {
+static void dbg_free(Dbg *dbg) {
     if (!dbg) return;
     for (uint32_t i = 0; i < dbg->file_count; ++i) {
         free((void *)dbg->files[i].path);
@@ -542,7 +542,7 @@ static uint32_t dbg_clamp_u32(uint32_t v, uint32_t lo, uint32_t hi) {
 }
 
 static void push_source_slice(
-    Debugger *dbg,
+    Dbg *dbg,
     const char *text,
     size_t len,
     uint32_t scroll_col,
@@ -597,7 +597,7 @@ static void push_source_slice(
     }
 }
 
-static void dbg_clamp_scroll_file(Debugger *dbg, const DbgFile *file, float view_w, float view_h) {
+static void dbg_clamp_scroll_file(Dbg *dbg, const DbgFile *file, float view_w, float view_h) {
     if (!dbg || !file || dbg->font.glyph_w <= 0.0f || dbg->font.line_h <= 0.0f) return;
 
     float text_x = dbg->font.glyph_w * 4.0f;
@@ -617,7 +617,7 @@ static void dbg_clamp_scroll_file(Debugger *dbg, const DbgFile *file, float view
     dbg->scroll_col = dbg_clamp_u32(dbg->scroll_col, 0u, max_col);
 }
 
-static void dbg_draw_source(Debugger *dbg, float view_w, float view_h) {
+static void dbg_draw_source(Dbg *dbg, float view_w, float view_h) {
     if (!dbg || !dbg->initialized || dbg->file_count == 0) return;
 
     /* For now, draw the first loaded file (index 0) */
@@ -653,7 +653,8 @@ static void dbg_draw_source(Debugger *dbg, float view_w, float view_h) {
 
         if ((size_t)line->line_start <= (size_t)line->line_end && (size_t)line->line_end <= file->size) {
 
-            float blue = line_idx == dbg->scroll_line ? 0.2f : 0.95f;
+            uint32_t pc_line = dbg->pc->address_to_line[dbg->pc->cpu.pc].s.line_number;
+            float blue = line_idx == pc_line ? 0.2f : 0.95f;
             size_t len = (size_t)(line->line_end - line->line_start);
             push_source_slice(dbg,
                               (const char *)file->data + line->line_start,
@@ -672,7 +673,7 @@ static void dbg_draw_source(Debugger *dbg, float view_w, float view_h) {
                         view_h);
 }
 
-static void dbg_draw_registers(Debugger *dbg, float view_w, float view_h) {
+static void dbg_draw_registers(Dbg *dbg, float view_w, float view_h) {
     if (!dbg || !dbg->initialized) return;
 
     Cpu8085 *cpu = &dbg->pc->cpu;
@@ -710,11 +711,11 @@ static void dbg_draw_registers(Debugger *dbg, float view_w, float view_h) {
 
     row_y += dbg->font.line_h;
     len = snprintf(buf, sizeof(buf), "S: %c  Z: %c  AC: %c  P: %c  CY: %c",
-        (cpu->flags.cy) ? '1' : '0',
-        (cpu->flags.p)  ? '1' : '0',
-        (cpu->flags.ac) ? '1' : '0',
+        (cpu->flags.s)  ? '1' : '0',
         (cpu->flags.z)  ? '1' : '0',
-        (cpu->flags.s)  ? '1' : '0');
+        (cpu->flags.ac) ? '1' : '0',
+        (cpu->flags.p)  ? '1' : '0',
+        (cpu->flags.cy) ? '1' : '0');
     push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
 
     glyph_renderer_draw(&dbg->renderer,
@@ -726,11 +727,11 @@ static void dbg_draw_registers(Debugger *dbg, float view_w, float view_h) {
 
 }
 
-static void dbg_scroll_to_pc(Debugger *dbg) {
+static void dbg_scroll_to_pc(Dbg *dbg) {
     dbg->scroll_line = dbg->pc->address_to_line[dbg->pc->cpu.pc].s.line_number;
 }
 
-static void dbg_handle_event(Debugger *dbg, const SDL_Event *event, FloatRect area) {
+static void dbg_handle_event(Dbg *dbg, const SDL_Event *event, FloatRect area) {
     if (!dbg || !dbg->initialized || dbg->file_count == 0) return;
 
     DbgFile *file = &dbg->files[0];
@@ -817,7 +818,7 @@ static const uint8_t *br_bytes(BinReader *r, size_t n) {
     return ptr;
 }
 
-static bool dbg_load_bin_debug_map(Debugger *dbg, const char *bin_path) {
+static bool dbg_load_bin_debug_map(Dbg *dbg, const char *bin_path) {
     if (!dbg || !dbg->pc || !bin_path) return false;
 
     size_t raw_size = 0;

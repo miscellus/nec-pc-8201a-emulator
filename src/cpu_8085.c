@@ -841,7 +841,7 @@ static uint32_t cpu8085_step(Cpu8085 *cpu) {
                     t_states = 7;
                     break;
                 case G3_RST:
-                    stack_push(cpu, cpu->pc);
+                    stack_push_ret_addr(cpu, cpu->pc);
                     SET_PC(op.y * 8);
                     t_states = 12;
                     break;
