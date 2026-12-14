@@ -33,10 +33,14 @@ enum {
 
 // 16-bit Register Pairs (Bits 4-5)
 typedef struct { uint8_t v; } Reg16;
-#define RP_BC     ((Reg16){0})
-#define RP_DE     ((Reg16){1})
-#define RP_HL     ((Reg16){2})
-#define RP_SP_PSW ((Reg16){3}) // Stack Pointer (or Program Status Word for PUSH/POP)
+#define REG_BC_ 0
+#define REG_DE_ 1
+#define REG_HL_ 2
+#define REG_SP_PSW_ 3
+#define REG_BC     ((Reg16){REG_BC_})
+#define REG_DE     ((Reg16){REG_DE_})
+#define REG_HL     ((Reg16){REG_HL_})
+#define REG_SP_PSW ((Reg16){REG_SP_PSW_}) // Stack Pointer (or Program Status Word for PUSH/POP)
 
 // ALU Operations (Bits 3-5 in Group 2 & Group 3 Immediates)
 typedef struct { uint8_t v; } AluOp;
@@ -241,14 +245,14 @@ static inline void flags_update_szp(Cpu8085 *cpu, uint8_t result) {
 
 static uint8_t reg8_read(Cpu8085 *cpu, Reg8 reg_index) {
     switch (reg_index.v) {
-        case 0: return cpu->b;
-        case 1: return cpu->c;
-        case 2: return cpu->d;
-        case 3: return cpu->e;
-        case 4: return cpu->h;
-        case 5: return cpu->l;
-        case 6: return mem_read_byte(cpu, (cpu->h << 8) | cpu->l);
-        case 7: return cpu->a;
+        case REG_B: return cpu->b;
+        case REG_C: return cpu->c;
+        case REG_D: return cpu->d;
+        case REG_E: return cpu->e;
+        case REG_H: return cpu->h;
+        case REG_L: return cpu->l;
+        case REG_M: return mem_read_byte(cpu, (cpu->h << 8) | cpu->l);
+        case REG_A: return cpu->a;
         default: assert(0 && "Invalid reg8");
     }
     return 0;
@@ -256,24 +260,24 @@ static uint8_t reg8_read(Cpu8085 *cpu, Reg8 reg_index) {
 
 static void reg8_write(Cpu8085 *cpu, Reg8 reg_index, uint8_t val) {
     switch (reg_index.v) {
-        case 0: cpu->b = val; break;
-        case 1: cpu->c = val; break;
-        case 2: cpu->d = val; break;
-        case 3: cpu->e = val; break;
-        case 4: cpu->h = val; break;
-        case 5: cpu->l = val; break;
-        case 6: mem_write_byte(cpu, (cpu->h << 8) | cpu->l, val); break;
-        case 7: cpu->a = val; break;
+        case REG_B: cpu->b = val; break;
+        case REG_C: cpu->c = val; break;
+        case REG_D: cpu->d = val; break;
+        case REG_E: cpu->e = val; break;
+        case REG_H: cpu->h = val; break;
+        case REG_L: cpu->l = val; break;
+        case REG_M: mem_write_byte(cpu, (cpu->h << 8) | cpu->l, val); break;
+        case REG_A: cpu->a = val; break;
         default: assert(0 && "Invalid reg8");
     }
 }
 
 static uint16_t reg16_read(Cpu8085 *cpu, Reg16 rp_index, bool is_psw) {
     switch (rp_index.v) {
-        case 0: return (cpu->b << 8) | cpu->c;
-        case 1: return (cpu->d << 8) | cpu->e;
-        case 2: return (cpu->h << 8) | cpu->l;
-        case 3: return is_psw ? ((cpu->a << 8) | flags_pack(cpu->flags)) : cpu->sp;
+        case REG_BC_: return (cpu->b << 8) | cpu->c;
+        case REG_DE_: return (cpu->d << 8) | cpu->e;
+        case REG_HL_: return (cpu->h << 8) | cpu->l;
+        case REG_SP_PSW_: return is_psw ? ((cpu->a << 8) | flags_pack(cpu->flags)) : cpu->sp;
         default: assert(0 && "Invalid reg16");
     }
     return 0;
@@ -658,21 +662,21 @@ static uint32_t cpu8085_step(Cpu8085 *cpu) {
                         t_states = 10;
                     } else {               // DAD
                         uint16_t val = reg16_read(cpu, op.reg16, false);
-                        uint16_t hl  = reg16_read(cpu, RP_HL, false);
+                        uint16_t hl  = reg16_read(cpu, REG_HL, false);
                         uint32_t res = (uint32_t)hl + val;
-                        reg16_write(cpu, RP_HL, (uint16_t)res, false);
+                        reg16_write(cpu, REG_HL, (uint16_t)res, false);
                         cpu->flags.cy = res > 0xFFFF;
                         t_states = 10;
                     }
                     break;
                 case G0_LD_ST_A:
                     switch (op.y) {
-                        case 0: /* STAX B */ mem_write_byte(cpu, reg16_read(cpu, RP_BC, false), cpu->a); t_states = 7; break;
-                        case 1: /* LDAX B */ cpu->a = mem_read_byte(cpu, reg16_read(cpu, RP_BC, false)); t_states = 7; break;
-                        case 2: /* STAX D */ mem_write_byte(cpu, reg16_read(cpu, RP_DE, false), cpu->a); t_states = 7; break;
-                        case 3: /* LDAX D */ cpu->a = mem_read_byte(cpu, reg16_read(cpu, RP_DE, false)); t_states = 7; break;
-                        case 4: { /* SHLD   */ uint16_t addr = fetch_word(cpu); mem_write_word(cpu, addr, reg16_read(cpu, RP_HL, false)); t_states = 16; break; }
-                        case 5: { /* LHLD   */ uint16_t addr = fetch_word(cpu); reg16_write(cpu, RP_HL, mem_read_word(cpu, addr), false); t_states = 16; break; }
+                        case 0: /* STAX B */ mem_write_byte(cpu, reg16_read(cpu, REG_BC, false), cpu->a); t_states = 7; break;
+                        case 1: /* LDAX B */ cpu->a = mem_read_byte(cpu, reg16_read(cpu, REG_BC, false)); t_states = 7; break;
+                        case 2: /* STAX D */ mem_write_byte(cpu, reg16_read(cpu, REG_DE, false), cpu->a); t_states = 7; break;
+                        case 3: /* LDAX D */ cpu->a = mem_read_byte(cpu, reg16_read(cpu, REG_DE, false)); t_states = 7; break;
+                        case 4: { /* SHLD   */ uint16_t addr = fetch_word(cpu); mem_write_word(cpu, addr, reg16_read(cpu, REG_HL, false)); t_states = 16; break; }
+                        case 5: { /* LHLD   */ uint16_t addr = fetch_word(cpu); reg16_write(cpu, REG_HL, mem_read_word(cpu, addr), false); t_states = 16; break; }
                         case 6: { /* STA    */ uint16_t addr = fetch_word(cpu); mem_write_byte(cpu, addr, cpu->a); t_states = 13; break; }
                         case 7: { /* LDA    */ uint16_t addr = fetch_word(cpu); cpu->a = mem_read_byte(cpu, addr); t_states = 13; break; }
                     }
@@ -755,8 +759,8 @@ static uint32_t cpu8085_step(Cpu8085 *cpu) {
                     } else {
                         switch (op.y) {
                             case 1: SET_PC(stack_pop_ret_addr(cpu)); t_states = 10; break; // RET
-                            case 5: SET_PC(reg16_read(cpu, RP_HL, false)); t_states = 6; break; // PCHL
-                            case 7: reg16_write(cpu, RP_SP_PSW, reg16_read(cpu, RP_HL, false), false); t_states = 6; break; // SPHL
+                            case 5: SET_PC(reg16_read(cpu, REG_HL, false)); t_states = 6; break; // PCHL
+                            case 7: reg16_write(cpu, REG_SP_PSW, reg16_read(cpu, REG_HL, false), false); t_states = 6; break; // SPHL
                         }
                     }
                     break;
@@ -788,17 +792,17 @@ static uint32_t cpu8085_step(Cpu8085 *cpu) {
                         }
                         case 4: { // XTHL
                             uint16_t temp_stack = mem_read_word(cpu, cpu->sp);
-                            uint16_t hl_val = reg16_read(cpu, RP_HL, false);
+                            uint16_t hl_val = reg16_read(cpu, REG_HL, false);
                             mem_write_word(cpu, cpu->sp, hl_val);
-                            reg16_write(cpu, RP_HL, temp_stack, false);
+                            reg16_write(cpu, REG_HL, temp_stack, false);
                             t_states = 16;
                             break;
                         }
                         case 5: { // XCHG
-                            uint16_t de_val = reg16_read(cpu, RP_DE, false);
-                            uint16_t hl_val = reg16_read(cpu, RP_HL, false);
-                            reg16_write(cpu, RP_DE, hl_val, false);
-                            reg16_write(cpu, RP_HL, de_val, false);
+                            uint16_t de_val = reg16_read(cpu, REG_DE, false);
+                            uint16_t hl_val = reg16_read(cpu, REG_HL, false);
+                            reg16_write(cpu, REG_DE, hl_val, false);
+                            reg16_write(cpu, REG_HL, de_val, false);
                             t_states = 4;
                             break;
                         }
