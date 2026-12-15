@@ -416,6 +416,8 @@ typedef struct {
     bool paused; // If true, enables auto scroll to active line
     uint32_t scroll_line;
     uint32_t scroll_col;
+    float wheel_line_remainder;
+    float wheel_col_remainder;
 } Dbg;
 
 #define FIRST_ADDRESS_UNINITIALIZED -1
@@ -731,6 +733,14 @@ static void dbg_scroll_to_pc(Dbg *dbg) {
     dbg->scroll_line = dbg->pc->address_to_line[dbg->pc->cpu.pc].s.line_number;
 }
 
+static uint32_t add_scroll_delta(uint32_t current, int64_t delta) {
+    int64_t next = (int64_t)current + delta;
+
+    if (next < 0) return 0;
+    if (next > UINT32_MAX) return UINT32_MAX;
+    return (uint32_t)next;
+}
+
 static void dbg_handle_event(Dbg *dbg, const SDL_Event *event, FloatRect area) {
     if (!dbg || !dbg->initialized || dbg->file_count == 0) return;
 
@@ -744,19 +754,26 @@ static void dbg_handle_event(Dbg *dbg, const SDL_Event *event, FloatRect area) {
             return;
         }
 
-        SDL_Keymod mods = SDL_GetModState();
-        int v_delta = -(int)(event->wheel.y * 6.0f);
-        int h_delta = (int)(event->wheel.x * 6.0f);
+        float line_delta = -event->wheel.y * 3.0f;
+        float col_delta  =  event->wheel.x * 3.0f;
 
-        if (mods & SDL_KMOD_SHIFT) {
-            h_delta = -(int)(event->wheel.y * 6.0f);
-            v_delta = 0;
+        if (SDL_GetModState() & SDL_KMOD_SHIFT) {
+            line_delta = 0.0f;
+            col_delta  = -event->wheel.y * 3.0f;
         }
 
-        int next_line = (int)dbg->scroll_line + v_delta;
-        int next_col  = (int)dbg->scroll_col + h_delta;
-        dbg->scroll_line = (next_line < 0) ? 0u : (uint32_t)next_line;
-        dbg->scroll_col  = (next_col < 0)  ? 0u : (uint32_t)next_col;
+        dbg->wheel_line_remainder += line_delta;
+        dbg->wheel_col_remainder  += col_delta;
+
+        int64_t lines = (int64_t)truncf(dbg->wheel_line_remainder);
+        int64_t cols  = (int64_t)truncf(dbg->wheel_col_remainder);
+
+        dbg->wheel_line_remainder -= (float)lines;
+        dbg->wheel_col_remainder  -= (float)cols;
+
+        dbg->scroll_line = add_scroll_delta(dbg->scroll_line, lines);
+        dbg->scroll_col  = add_scroll_delta(dbg->scroll_col, cols);
+
         dbg_clamp_scroll_file(dbg, file, area.w, area.h);
     }
     else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_LEFT) {
