@@ -14,12 +14,16 @@
     X(PFNGLATTACHSHADERPROC,            glAttachShader) \
     X(PFNGLLINKPROGRAMPROC,             glLinkProgram) \
     X(PFNGLGETPROGRAMIVPROC,            glGetProgramiv) \
+    X(PFNGLDELETEPROGRAMPROC,           glDeleteProgram) \
     X(PFNGLUSEPROGRAMPROC,              glUseProgram) \
     X(PFNGLGENBUFFERSPROC,              glGenBuffers) \
+    X(PFNGLDELETEBUFFERSPROC,           glDeleteBuffers) \
     X(PFNGLBINDBUFFERPROC,              glBindBuffer) \
     X(PFNGLBUFFERDATAPROC,              glBufferData) \
     X(PFNGLBUFFERSUBDATAPROC,           glBufferSubData) \
     X(PFNGLGENVERTEXARRAYSPROC,         glGenVertexArrays) \
+    X(PFNGLDELETEVERTEXARRAYSPROC,      glDeleteVertexArrays) \
+    X(PFNGLDELETESHADERPROC,            glDeleteShader) \
     X(PFNGLBINDVERTEXARRAYPROC,         glBindVertexArray) \
     X(PFNGLGETATTRIBLOCATIONPROC,       glGetAttribLocation) \
     X(PFNGLVERTEXATTRIBPOINTERPROC,     glVertexAttribPointer) \

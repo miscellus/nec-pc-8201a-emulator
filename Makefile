@@ -36,11 +36,15 @@ SOURCES := \
 
 .PHONY: emulator
 emulator: build/emulator
-build/emulator: $(SOURCES) Makefile | build
+build/emulator: $(SOURCES) Makefile | build build/assets
 	gcc -DTARGET_DESKTOP $(CFLAGS) -o $@ $< $(LDFLAGS)
 
 build:
 	mkdir -p "$@"
+
+build/assets: | build
+	mkdir -p "$@"
+	cp -r "assets/." "$@/"
 
 .PHONY: clean
 clean:

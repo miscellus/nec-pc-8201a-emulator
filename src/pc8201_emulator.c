@@ -1155,78 +1155,6 @@ static void handle_sdl_key(const SDL_KeyboardEvent *event, Dbg *dbg) {
     }
 }
 
-const char* vertex_shader_src =
-    "#version 300 es\n"
-    "in vec2 a_position;\n"
-    "out vec2 v_texCoord;\n"
-    "void main() {\n"
-    "    gl_Position = vec4(a_position, 0.0, 1.0);\n"
-    "    v_texCoord = a_position * 0.5 + 0.5;\n"
-    "    v_texCoord.y = 1.0 - v_texCoord.y;\n" // Handles OpenGL bottom-up vs SDL top-down
-    "}\n";
-
-const char* fragment_shader_src =
-    "#version 300 es\n"
-    "precision mediump float;\n"
-    "in vec2 v_texCoord;\n"
-    "out vec4 fragColor;\n"
-    "uniform sampler2D u_image;\n"
-    "uniform vec2 u_resolution;\n"
-    "uniform vec2 u_aaWidth;\n"
-    "uniform vec3 u_colorBg;\n"
-    "uniform vec3 u_colorPixel;\n"
-    "uniform vec3 u_colorShadow;\n"
-    "const float PIXEL_GAP = 0.1;\n"
-    "const vec2 SHADOW_OFFSET = vec2(0.20, 0.25);\n"
-    "const float CONTRAST = 1.00;\n"
-    "const float BRIGHTNESS = 0.0;\n"
-    "const float BORDER_WIDTH = 2.0;\n"
-    "float getPixelMask(vec2 gridFract, vec2 aaWidth) {\n"
-    "    vec2 bl = smoothstep(vec2(PIXEL_GAP) - aaWidth, vec2(PIXEL_GAP) + aaWidth, gridFract);\n"
-    "    vec2 tr = smoothstep(vec2(PIXEL_GAP) - aaWidth, vec2(PIXEL_GAP) + aaWidth, 1.0 - gridFract);\n"
-    "    return bl.x * bl.y * tr.x * tr.y;\n"
-    "}\n"
-    "float hash(vec2 p) {\n"
-    "    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453123);\n"
-    "}\n"
-    "void main() {\n"
-    "    vec2 pixelCoord = v_texCoord * u_resolution;\n"
-    "    float lightFactor = dot(v_texCoord, vec2(0.7, -0.7)) * 0.1 + 0.95;\n"
-    "    vec3 baseColor = u_colorBg * lightFactor;\n"
-    "    baseColor += (hash(gl_FragCoord.xy) * 0.08);\n"
-    "    vec3 finalColor = baseColor;\n"
-    "    \n"
-    "    if (pixelCoord.x >= BORDER_WIDTH && pixelCoord.x < (u_resolution.x - BORDER_WIDTH) &&\n"
-    "        pixelCoord.y >= BORDER_WIDTH && pixelCoord.y < (u_resolution.y - BORDER_WIDTH)) {\n"
-    "        vec2 innerCoord = pixelCoord - vec2(BORDER_WIDTH);\n"
-    "        vec2 innerResolution = u_resolution - vec2(2.0 * BORDER_WIDTH);\n"
-    "        \n"
-    "        vec2 gridId = floor(innerCoord);\n"
-    "        vec2 gridFract = fract(innerCoord);\n"
-    "        vec2 texUV = (gridId + 0.5) / innerResolution;\n"
-    "        vec4 texColor = texture(u_image, texUV);\n"
-    "        float pixelActive = step(texColor.r, 0.52);\n"
-    "        \n"
-    "        vec2 shadowCoord = innerCoord - SHADOW_OFFSET;\n"
-    "        vec2 shadowGridId = floor(shadowCoord);\n"
-    "        vec2 shadowUV = (shadowGridId + 0.5) / innerResolution;\n"
-    "        vec4 shadowTexColor = texture(u_image, shadowUV);\n"
-    "        float shadowActive = step(shadowTexColor.r, 0.52);\n"
-    "        \n"
-    "        float pixelMask = getPixelMask(gridFract, u_aaWidth);\n"
-    "        float shadowMask = getPixelMask(fract(shadowCoord), u_aaWidth);\n"
-    "        \n"
-    "        finalColor = mix(finalColor, u_colorShadow, shadowMask * shadowActive);\n"
-    "        finalColor = mix(finalColor, u_colorPixel, pixelMask * pixelActive);\n"
-    "    }\n"
-    "    \n"
-    "    finalColor *= vec3(1.0, 0.99, 0.96);\n"
-    "    finalColor = (finalColor - 0.5) * CONTRAST + 0.5 + BRIGHTNESS;\n"
-    "    finalColor = clamp(finalColor, 0.0, 1.0);\n"
-    "    fragColor = vec4(finalColor, 1.0);\n"
-    "}\n";
-
-
 #define SAMPLE_RATE 22050
 
 static void update_audio(Pc8201 *pc, SDL_AudioStream *stream)
@@ -1279,68 +1207,87 @@ uint8_t *read_entire_file(const char *path, size_t *out_size) {
     return data;
 }
 
-static Layout compute_layout(bool debugger_enabled, int window_w, int window_h) {
-    if (window_w < 1) window_w = 1;
-    if (window_h < 1) window_h = 1;
-
-    Layout layout = {0};
-
-    if (!debugger_enabled) {
-        /* Normal mode: letterboxed LCD centered across the full window */
-        float scale_w = (float)window_w / (float)SCREEN_WIDTH;
-        float scale_h = (float)window_h / (float)SCREEN_HEIGHT;
-        float scale = (scale_w < scale_h) ? scale_w : scale_h;
-
-        int vw = (int)((float)SCREEN_WIDTH * scale);
-        int vh = (int)((float)SCREEN_HEIGHT * scale);
-
-        layout.lcd_rect.w = vw;
-        layout.lcd_rect.h = vh;
-        layout.lcd_rect.x = (window_w - vw) / 2;
-        layout.lcd_rect.y = (window_h - vh) / 2;
+static GLuint compile_shader_len(GLenum type, const uint8_t *source, size_t length) {
+    if (!source || length == 0) {
+        return 0;
     }
-    else {
-        int column_l_w = window_w * 2 / 3;
-        int column_r_w = window_w - column_l_w;
 
-        /* Debugger mode: LCD at TOP of window, source viewer fills BOTTOM */
-        int top_band_h = window_h / 4;
-        if (top_band_h < SCREEN_HEIGHT) {
-            top_band_h = (SCREEN_HEIGHT < window_h) ? SCREEN_HEIGHT : window_h;
+    GLuint shader = glCreateShader(type);
+    if (!shader) {
+        return 0;
+    }
+
+    const GLchar *src = (const GLchar *)source;
+    GLint len = (GLint)length;
+    glShaderSource(shader, 1, &src, &len);
+    glCompileShader(shader);
+
+    GLint compiled = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (!compiled) {
+        GLint log_len = 0;
+        glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &log_len);
+        if (log_len > 1) {
+            static char log[512];
+            if (log_len > 511) log_len = 511;
+            glGetShaderInfoLog(shader, log_len, NULL, log);
+            SDL_Log("Shader compile error: %s", log);
         }
-        int bottom_band_h = window_h - top_band_h;
-        if (bottom_band_h < 0) bottom_band_h = 0;
-
-        /* Letterbox LCD inside the top band, centered horizontally and vertically in that band */
-        float scale_w = (float)column_l_w / (float)SCREEN_WIDTH;
-        float scale_h = (float)top_band_h / (float)SCREEN_HEIGHT;
-        float scale = (scale_w < scale_h) ? scale_w : scale_h;
-        if (scale <= 0.0f) scale = 1.0f;
-
-        int lcd_w = (int)((float)SCREEN_WIDTH * scale);
-        int lcd_h = (int)((float)SCREEN_HEIGHT * scale);
-        int lcd_x = 0.0f; //(column_l_w - lcd_w) / 2;
-        /* Top of screen in GL coords is window_h; top band sits from (window_h - top_band_h) to window_h */
-        int lcd_y = (window_h - top_band_h) + (top_band_h - lcd_h) / 2;
-
-        layout.lcd_rect = (IntRect){lcd_x, lcd_y, lcd_w, lcd_h};
-        layout.code_rect = (IntRect){0, 0, column_l_w, bottom_band_h};
-        layout.reg_rect = (IntRect){lcd_x + lcd_w, 0, column_r_w, window_h};
+        glDeleteShader(shader);
+        return 0;
     }
 
-    return layout;
+    return shader;
 }
+
+static GLuint load_shader_from_file(GLenum type, const char *path) {
+    uint8_t *data;
+    size_t len;
+    if (!(data = read_entire_file(path, &len))) {
+        SDL_Log("Failed to read shader file: %s", path);
+        return 0;
+    }
+
+    GLuint shader = compile_shader_len(type, data, len);
+    free(data);
+
+    if (!shader) {
+        SDL_Log("Failed to compile shader: %s", path);
+    }
+    return shader;
+}
+
+typedef struct {
+    const char *rom_file_path;
+    const char *co_file_path;
+    const char *dbg_map_path;
+} CliOptions;
+
+typedef struct {
+    GLuint program;
+    GLuint vao;
+    GLuint vbo;
+    GLuint texture;
+    GLint aa_width_loc;
+} LcdRenderer;
+
+typedef struct {
+    SDL_Window *window;
+    SDL_GLContext gl_context;
+    SDL_AudioStream *audio_stream;
+    LcdRenderer renderer;
+    Dbg dbg;
+    uint64_t last_time_ns;
+    int32_t t_states_excess;
+    bool was_paused;
+} AppContext;
 
 #define arg_shift(argc, argv) ((argc) > 0 ? (--(argc), *(argv)++) : NULL)
 
-int main(int argc, char* argv[]) {
+static bool parse_args(int argc, char *argv[], CliOptions *opts) {
+    (void)arg_shift(argc, argv); // program name
 
-    const char *program = arg_shift(argc, argv);
-    (void)program;
-
-    const char *co_file_path = NULL;
-    const char *rom_file_path = NULL;
-    const char *dbg_map_path = NULL;
+    *opts = (CliOptions){0};
 
     while (argc > 0) {
         const char *arg = arg_shift(argc, argv);
@@ -1350,286 +1297,502 @@ int main(int argc, char* argv[]) {
         }
 
         arg += 2;
-    
+
         if (strcmp(arg, "rom") == 0) {
-            if (!(rom_file_path = arg_shift(argc, argv))) {
+            opts->rom_file_path = arg_shift(argc, argv);
+            if (!opts->rom_file_path) {
                 SDL_Log("Missing argument <ROM File path>.\n");
-                return 1;
+                return false;
             }
-        }
-        else if (strcmp(arg, "co-file") == 0) {
-            if (!(co_file_path = arg_shift(argc, argv))) {
+        } else if (strcmp(arg, "co-file") == 0) {
+            opts->co_file_path = arg_shift(argc, argv);
+            if (!opts->co_file_path) {
                 SDL_Log("Missing argument <CO File path>.\n");
-                return 1;
+                return false;
             }
-        }
-        else if (strcmp(arg, "dbg-map") == 0) {
-            if (!(dbg_map_path = arg_shift(argc, argv))) {
+        } else if (strcmp(arg, "dbg-map") == 0) {
+            opts->dbg_map_path = arg_shift(argc, argv);
+            if (!opts->dbg_map_path) {
                 SDL_Log("Missing argument <Debug map file path>.\n");
-                return 1;
+                return false;
             }
-        }
-        else {
+        } else {
             SDL_Log("Unknown argument: %s\n", arg);
         }
     }
 
+    return true;
+}
+
+static bool load_emulator_images(const CliOptions *opts) {
     reset_emulator(CPU_CLOCK_FREQ);
 
-    if (rom_file_path) {
+    if (opts->rom_file_path) {
         size_t rom_size = 0;
-        uint8_t *rom_data = read_entire_file(rom_file_path, &rom_size);
-    
+        uint8_t *rom_data = read_entire_file(opts->rom_file_path, &rom_size);
         if (!rom_data) {
-            SDL_Log("Could not open or read ROM file '%s'\n", rom_file_path);
-            return 1;
+            SDL_Log("Could not open or read ROM file '%s'\n", opts->rom_file_path);
+            return false;
         }
 
         load_rom(rom_data, rom_size);
         free(rom_data);
     }
 
-    if (co_file_path) {
+    if (opts->co_file_path) {
         size_t file_size = 0;
-        uint8_t *co_file_data = read_entire_file(co_file_path, &file_size);
-     
+        uint8_t *co_file_data = read_entire_file(opts->co_file_path, &file_size);
         if (!co_file_data) {
-            SDL_Log("Could not open or read CO file '%s'\n", co_file_path);
-            return 1;
+            SDL_Log("Could not open or read CO file '%s'\n", opts->co_file_path);
+            return false;
         }
 
         if (file_size <= 6) {
             SDL_Log("Invalid CO file size: %zu bytes\n", file_size);
             free(co_file_data);
-            return 1;
+            return false;
         }
 
-        load_co_file(co_file_data, (int32_t)file_size, rom_file_path == NULL);
+        load_co_file(co_file_data, (int32_t)file_size, opts->rom_file_path == NULL);
         free(co_file_data);
     }
 
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
-        SDL_Log("Couldn't initialize SDL: %s", SDL_GetError());
-        return 1;
-    }
+    return true;
+}
 
-    // Initialize audio
-    SDL_AudioStream *audio_stream = NULL;
-    {
-        SDL_AudioSpec spec = {0};
-        spec.channels = 1;
-        spec.format = SDL_AUDIO_F32;
-        spec.freq = SAMPLE_RATE;
-        audio_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-        if (!audio_stream) {
-            SDL_Log("Couldn't create audio stream: %s", SDL_GetError());
-            return 1;
-        }
-        SDL_ResumeAudioStreamDevice(audio_stream);
-    }
+static bool init_audio(SDL_AudioStream **out_stream) {
+    SDL_AudioSpec spec = {0};
+    spec.channels = 1;
+    spec.format = SDL_AUDIO_F32;
+    spec.freq = SAMPLE_RATE;
 
-    // Request OpenGL ES 3.0 context (matches #version 300 es)
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-
-    SDL_Window* window = SDL_CreateWindow(
-        "PC8201 Emulator",
-        SCREEN_WIDTH * 3,
-        SCREEN_HEIGHT * 3,
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL
+    SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(
+        SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL
     );
-
-    if (!window) {
-        SDL_Log("SDL_CreateWindow failed: %s", SDL_GetError());
-        SDL_Quit();
-        return 1;
+    if (!stream) {
+        SDL_Log("Couldn't create audio stream: %s", SDL_GetError());
+        return false;
     }
 
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
-    if (!gl_context) {
-        SDL_Log("SDL_GL_CreateContext failed: %s", SDL_GetError());
-        return 1;
-    }
+    SDL_ResumeAudioStreamDevice(stream);
+    *out_stream = stream;
+    return true;
+}
 
-    SDL_GL_SetSwapInterval(1);
+static bool init_renderer(LcdRenderer *renderer) {
+    *renderer = (LcdRenderer){0};
 
-    if (!load_gl_extensions()) {
-        return 1;
-    }
 
-    Dbg dbg = {0};
+    GLuint vs = load_shader_from_file(GL_VERTEX_SHADER, "assets/shader_lcd.vert");
+    if (!vs) return false;
 
-    if (dbg_map_path) {
-        dbg_init(&dbg, &g_pc, dbg_map_path);
-    }
+    GLuint fs = load_shader_from_file(GL_FRAGMENT_SHADER, "assets/shader_lcd.frag");
+    if (!fs) return false;
 
-    GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_shader_src);
-    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_shader_src);
-    GLuint shaderProgram = glCreateProgram();
-    glAttachShader(shaderProgram, vs);
-    glAttachShader(shaderProgram, fs);
-    glLinkProgram(shaderProgram);
-    glUseProgram(shaderProgram);
+    renderer->program = glCreateProgram();
+    glAttachShader(renderer->program, vs);
+    glAttachShader(renderer->program, fs);
+    glLinkProgram(renderer->program);
+    glUseProgram(renderer->program);
 
-    GLuint VAO, VBO;
-    glGenVertexArrays(1, &VAO);
-    glGenBuffers(1, &VBO);
+    float full_screen_quad[] = {
+        -1.0f, -1.0f,
+         1.0f, -1.0f,
+        -1.0f,  1.0f,
+         1.0f,  1.0f
+    };
 
-    float full_screen_quad[] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f,  1.0f, 1.0f,  1.0f};
-    glBindVertexArray(VAO);
-    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    glGenVertexArrays(1, &renderer->vao);
+    glGenBuffers(1, &renderer->vbo);
+
+    glBindVertexArray(renderer->vao);
+    glBindBuffer(GL_ARRAY_BUFFER, renderer->vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(full_screen_quad), full_screen_quad, GL_STATIC_DRAW);
 
-    GLint posAttrib = glGetAttribLocation(shaderProgram, "a_position");
-    glEnableVertexAttribArray(posAttrib);
-    glVertexAttribPointer(posAttrib, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+    GLint pos_attrib = glGetAttribLocation(renderer->program, "a_position");
+    glEnableVertexAttribArray(pos_attrib);
+    glVertexAttribPointer(pos_attrib, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void *)0);
 
-    // Texture Setup
-    GLuint texture;
-    glGenTextures(1, &texture);
+    glGenTextures(1, &renderer->texture);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, texture);
+    glBindTexture(GL_TEXTURE_2D, renderer->texture);
 
-    // GL_NEAREST ensures the shader accurately calculates pixel locations
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-    // Create an empty texture buffer (RGBA8888 maps perfectly to GL_RGBA/GL_UNSIGNED_BYTE)
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, SCREEN_WIDTH, SCREEN_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(
+        GL_TEXTURE_2D, 0, GL_RGBA,
+        SCREEN_WIDTH, SCREEN_HEIGHT, 0,
+        GL_RGBA, GL_UNSIGNED_BYTE, NULL
+    );
 
-    // Set Static Uniforms
-    glUniform1i(glGetUniformLocation(shaderProgram, "u_image"), 0);
-    glUniform2f(glGetUniformLocation(shaderProgram, "u_resolution"), (float)SCREEN_WIDTH + 4, (float)SCREEN_HEIGHT + 4);
+    glUniform1i(glGetUniformLocation(renderer->program, "u_image"), 0);
+    glUniform2f(
+        glGetUniformLocation(renderer->program, "u_resolution"),
+        (float)SCREEN_WIDTH + 4,
+        (float)SCREEN_HEIGHT + 4
+    );
 
-    // Define standard LCD greenish/gray colors for the shader
-    glUniform3f(glGetUniformLocation(shaderProgram, "u_colorBg"),     168.f/255.f, 172.0f/255.f, 164.f/255.f);
-    glUniform3f(glGetUniformLocation(shaderProgram, "u_colorPixel"),   41.f/255.f,  42.0f/255.f,  40.f/255.f);
-    glUniform3f(glGetUniformLocation(shaderProgram, "u_colorShadow"), 129.f/255.f, 130.0f/255.f, 124.f/255.f);
+    glUniform3f(glGetUniformLocation(renderer->program, "u_colorBg"),     168.f / 255.f, 172.0f / 255.f, 164.f / 255.f);
+    glUniform3f(glGetUniformLocation(renderer->program, "u_colorPixel"),   41.f / 255.f,  42.0f / 255.f,  40.f / 255.f);
+    glUniform3f(glGetUniformLocation(renderer->program, "u_colorShadow"), 129.f / 255.f, 130.0f / 255.f, 124.f / 255.f);
 
-    uint64_t last_time = SDL_GetTicksNS();
-    int32_t t_states_excess = 0;
+    renderer->aa_width_loc = glGetUniformLocation(renderer->program, "u_aaWidth");
+    return true;
+}
 
-    bool running = true;
-    SDL_Event event;
+static bool init_app(AppContext *app, const CliOptions *opts) {
+    *app = (AppContext){0};
 
-
-
-    while (running) {
-        dbg.input = (DbgInput){0};
-
-        int window_w, window_h;
-        SDL_GetWindowSizeInPixels(window, &window_w, &window_h);
-
-        Layout layout = compute_layout(dbg.debugger_enabled, window_w, window_h);
-
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT) {
-                running = false;
-            }
-            else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
-                if (!event.key.repeat) {
-                    if (event.key.key == SDLK_F12 && event.type == SDL_EVENT_KEY_DOWN) {
-                        dbg.debugger_enabled = !dbg.debugger_enabled;
-                    }
-                    else {
-                        handle_sdl_key(&event.key, &dbg);
-                    }
-                }
-            }
-            else if (dbg.debugger_enabled && layout.code_rect.h > 0) {
-                int win_w = 0, win_h = 0;
-                SDL_GetWindowSizeInPixels(window, &win_w, &win_h);
-                float code_top_y = (float)(win_h - (layout.code_rect.y + layout.code_rect.h));
-                FloatRect area = { layout.code_rect.x, code_top_y, layout.code_rect.w, layout.code_rect.h };
-                dbg_handle_event(&dbg, &event, area);
-            }
-        }
-
-        if (dbg.input.run_pause) {
-            dbg.paused = !dbg.paused;
-        }
-
-        if (dbg.paused) {
-            if (dbg.input.step_into) {
-                step_into();
-                dbg_scroll_to_pc(&dbg);
-            }
-            else if (dbg.input.step_over) {
-                step_over();
-                dbg_scroll_to_pc(&dbg);
-            }
-            else if (dbg.input.step_out) {
-                set_step_out_breakpoint();
-                dbg.paused = false;
-            }
-        }
-        else {
-            uint64_t current_time = SDL_GetTicksNS();
-            double delta_time = (double)(current_time - last_time) / 1e9;
-            if (delta_time > 0.1) delta_time = 0.1;
-            last_time = current_time;
-
-            int32_t t_state_goal = (int32_t)(CPU_CLOCK_FREQ * delta_time) - t_states_excess;
-
-            if (t_state_goal > 0) {
-                t_states_excess = run(t_state_goal);
-                if (t_states_excess < 0) {
-                    t_states_excess = 0;
-                    dbg.paused = true;
-                    dbg_scroll_to_pc(&dbg);
-                }
-            }
-        }
-
-        // Audio
-        update_audio(&g_pc, audio_stream);
-
-        // Clear the ENTIRE window to black before drawing the restricted viewport
-        // (We enable the scissor test briefly to clear outside the glViewport boundaries)
-        glDisable(GL_SCISSOR_TEST);
-        glViewport(0, 0, window_w, window_h);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-
-        // Draw emulated LCD in its target viewport
-        float lcd_scale = (float)layout.lcd_rect.w / (float)SCREEN_WIDTH;
-        if (lcd_scale <= 0.0f) lcd_scale = 1.0f;
-
-        glViewport(layout.lcd_rect.x, layout.lcd_rect.y, layout.lcd_rect.w, layout.lcd_rect.h);
-
-        glUseProgram(shaderProgram);
-        glUniform2f(glGetUniformLocation(shaderProgram, "u_aaWidth"), 1.0f / lcd_scale, 1.0f / lcd_scale);
-
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, get_canvas_buffer());
-
-        glBindVertexArray(VAO);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-        if (dbg.debugger_enabled && layout.code_rect.h > 0) {
-            glViewport(layout.code_rect.x, layout.code_rect.y, layout.code_rect.w, layout.code_rect.h);
-            dbg_draw_source(&dbg, (float)layout.code_rect.w, (float)layout.code_rect.h);
-
-            glViewport(layout.reg_rect.x, layout.reg_rect.y, layout.reg_rect.w, layout.reg_rect.h);
-            dbg_draw_registers(&dbg, (float)layout.reg_rect.w, (float)layout.reg_rect.h);
-
-            // TODO(jkk): Memory view
-        }
-
-        SDL_GL_SwapWindow(window);
+    if (!load_emulator_images(opts)) {
+        return false;
     }
 
-    // Cleanup
-    dbg_free(&dbg);
-    SDL_GL_DestroyContext(gl_context);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
+        SDL_Log("Couldn't initialize SDL: %s", SDL_GetError());
+        return false;
+    }
 
-    return 0;
+    if (!init_audio(&app->audio_stream)) {
+        return false;
+    }
+
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+
+    app->window = SDL_CreateWindow(
+        "PC8201 Emulator",
+        SCREEN_WIDTH * 3,
+        SCREEN_HEIGHT * 3,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL
+    );
+    if (!app->window) {
+        SDL_Log("SDL_CreateWindow failed: %s", SDL_GetError());
+        return false;
+    }
+
+    app->gl_context = SDL_GL_CreateContext(app->window);
+    if (!app->gl_context) {
+        SDL_Log("SDL_GL_CreateContext failed: %s", SDL_GetError());
+        return false;
+    }
+
+    SDL_GL_SetSwapInterval(1);
+
+    if (!load_gl_extensions()) {
+        return false;
+    }
+
+    if (opts->dbg_map_path) {
+        dbg_init(&app->dbg, &g_pc, opts->dbg_map_path);
+    }
+
+    if (!init_renderer(&app->renderer)) {
+        return false;
+    }
+
+    app->last_time_ns = SDL_GetTicksNS();
+    app->was_paused = app->dbg.paused;
+    return true;
+}
+
+static void cleanup_renderer(LcdRenderer *renderer) {
+    if (renderer->texture) {
+        glDeleteTextures(1, &renderer->texture);
+        renderer->texture = 0;
+    }
+    if (renderer->vbo) {
+        glDeleteBuffers(1, &renderer->vbo);
+        renderer->vbo = 0;
+    }
+    if (renderer->vao) {
+        glDeleteVertexArrays(1, &renderer->vao);
+        renderer->vao = 0;
+    }
+    if (renderer->program) {
+        glDeleteProgram(renderer->program);
+        renderer->program = 0;
+    }
+}
+
+static void cleanup_app(AppContext *app) {
+    cleanup_renderer(&app->renderer);
+    dbg_free(&app->dbg);
+
+    if (app->audio_stream) {
+        SDL_DestroyAudioStream(app->audio_stream);
+        app->audio_stream = NULL;
+    }
+    if (app->gl_context) {
+        SDL_GL_DestroyContext(app->gl_context);
+        app->gl_context = NULL;
+    }
+    if (app->window) {
+        SDL_DestroyWindow(app->window);
+        app->window = NULL;
+    }
+    if (SDL_WasInit(0) != 0) {
+        SDL_Quit();
+    }
+}
+
+static bool process_events(AppContext *app, const Layout *layout, int window_w, int window_h) {
+    (void)window_w;
+    app->dbg.input = (DbgInput){0};
+
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_QUIT) {
+            return false;
+        } else if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
+            if (!event.key.repeat) {
+                if (event.key.key == SDLK_F12 && event.type == SDL_EVENT_KEY_DOWN) {
+                    app->dbg.debugger_enabled = !app->dbg.debugger_enabled;
+                } else {
+                    handle_sdl_key(&event.key, &app->dbg);
+                }
+            }
+        } else if (app->dbg.debugger_enabled && layout->code_rect.h > 0) {
+            float code_top_y = (float)(window_h - (layout->code_rect.y + layout->code_rect.h));
+            FloatRect area = { layout->code_rect.x, code_top_y, layout->code_rect.w, layout->code_rect.h };
+            dbg_handle_event(&app->dbg, &event, area);
+        }
+    }
+
+    return true;
+}
+
+static void step_simulation(AppContext *app) {
+    if (app->dbg.input.run_pause) {
+        app->dbg.paused = !app->dbg.paused;
+    }
+
+    if (app->dbg.paused) {
+        if (app->dbg.input.step_into) {
+            step_into();
+            dbg_scroll_to_pc(&app->dbg);
+        } else if (app->dbg.input.step_over) {
+            step_over();
+            dbg_scroll_to_pc(&app->dbg);
+        } else if (app->dbg.input.step_out) {
+            set_step_out_breakpoint();
+            app->dbg.paused = false;
+        }
+        app->was_paused = true;
+        return;
+    }
+
+    uint64_t current_time = SDL_GetTicksNS();
+    if (app->was_paused) {
+        app->last_time_ns = current_time;
+        app->was_paused = false;
+    }
+
+    double delta_time = (double)(current_time - app->last_time_ns) / 1e9;
+    if (delta_time > 0.1) {
+        delta_time = 0.1;
+    }
+    app->last_time_ns = current_time;
+
+    int32_t t_state_goal = (int32_t)(CPU_CLOCK_FREQ * delta_time) - app->t_states_excess;
+    if (t_state_goal > 0) {
+        app->t_states_excess = run(t_state_goal);
+        if (app->t_states_excess < 0) {
+            app->t_states_excess = 0;
+            app->dbg.paused = true;
+            app->was_paused = true;
+            dbg_scroll_to_pc(&app->dbg);
+        }
+    }
+}
+
+static void set_scissor_rect(IntRect r) {
+    if (r.w < 0) r.w = 0;
+    if (r.h < 0) r.h = 0;
+    glScissor(r.x, r.y, r.w, r.h);
+}
+
+static IntRect rect_clamp_nonneg(IntRect r) {
+    if (r.w < 0) r.w = 0;
+    if (r.h < 0) r.h = 0;
+    return r;
+}
+
+static void rect_split_h(IntRect r, int left_w, int gap, IntRect *out_left, IntRect *out_right) {
+    r = rect_clamp_nonneg(r);
+    if (left_w < 0) left_w = 0;
+    if (left_w > r.w) left_w = r.w;
+    if (gap < 0) gap = 0;
+
+    int right_start = left_w + gap;
+    int right_w = (right_start < r.w) ? (r.w - right_start) : 0;
+
+    if (out_left)  *out_left  = (IntRect){ r.x, r.y, left_w, r.h };
+    if (out_right) *out_right = (IntRect){ r.x + right_start, r.y, right_w, r.h };
+}
+
+/* Splits r vertically in GL coords (y = 0 at bottom), placing top_h at the top */
+static void rect_split_v_top(IntRect r, int top_h, int gap, IntRect *out_top, IntRect *out_bottom) {
+    r = rect_clamp_nonneg(r);
+    if (top_h < 0) top_h = 0;
+    if (top_h > r.h) top_h = r.h;
+    if (gap < 0) gap = 0;
+
+    int bottom_h = r.h - top_h - gap;
+    if (bottom_h < 0) bottom_h = 0;
+
+    int top_y = r.y + (r.h - top_h);
+
+    if (out_top)    *out_top    = (IntRect){ r.x, top_y, r.w, top_h };
+    if (out_bottom) *out_bottom = (IntRect){ r.x, r.y, r.w, bottom_h };
+}
+
+static IntRect rect_fit_aspect(IntRect bounds, int content_w, int content_h, bool center_x, bool center_y) {
+    bounds = rect_clamp_nonneg(bounds);
+    if (bounds.w <= 0 || bounds.h <= 0 || content_w <= 0 || content_h <= 0) {
+        return (IntRect){ bounds.x, bounds.y, 0, 0 };
+    }
+
+    float scale_w = (float)bounds.w / (float)content_w;
+    float scale_h = (float)bounds.h / (float)content_h;
+    float scale = (scale_w < scale_h) ? scale_w : scale_h;
+
+    int w = (int)((float)content_w * scale);
+    int h = (int)((float)content_h * scale);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+
+    int x = center_x ? (bounds.x + (bounds.w - w) / 2) : bounds.x;
+    int y = center_y ? (bounds.y + (bounds.h - h) / 2) : bounds.y;
+    return (IntRect){ x, y, w, h };
+}
+
+static Layout compute_layout(bool debugger_enabled, int window_w, int window_h) {
+    if (window_w < 1) window_w = 1;
+    if (window_h < 1) window_h = 1;
+
+    Layout layout = {0};
+    IntRect root = { 0, 0, window_w, window_h };
+
+    if (!debugger_enabled) {
+        layout.lcd_rect = rect_fit_aspect(root, SCREEN_WIDTH, SCREEN_HEIGHT, true, true);
+        return layout;
+    }
+
+    const int gap = 2;
+    IntRect left_col, right_col;
+    rect_split_h(root, (window_w * 2) / 3, gap, &left_col, &right_col);
+
+    int top_band_h = window_h / 4;
+    if (top_band_h < SCREEN_HEIGHT) {
+        top_band_h = (SCREEN_HEIGHT < window_h) ? SCREEN_HEIGHT : window_h;
+    }
+
+    IntRect lcd_band;
+    rect_split_v_top(left_col, top_band_h, gap, &lcd_band, &layout.code_rect);
+    layout.lcd_rect = rect_fit_aspect(lcd_band, SCREEN_WIDTH, SCREEN_HEIGHT, true, true);
+
+    int reg_h = (int)((float)window_h * 0.38f);
+    rect_split_v_top(right_col, reg_h, gap, &layout.reg_rect, &layout.mem_rect);
+
+    return layout;
+}
+
+static void render_frame(AppContext *app, const Layout *layout, int window_w, int window_h) {
+    /* Clear the entire window once before restricting draws with scissor rects */
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, window_w, window_h);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glEnable(GL_SCISSOR_TEST);
+
+    if (layout->lcd_rect.w > 0 && layout->lcd_rect.h > 0) {
+        float lcd_scale = (float)layout->lcd_rect.w / (float)SCREEN_WIDTH;
+        if (lcd_scale <= 0.0f) {
+            lcd_scale = 1.0f;
+        }
+
+        glViewport(layout->lcd_rect.x, layout->lcd_rect.y, layout->lcd_rect.w, layout->lcd_rect.h);
+        set_scissor_rect(layout->lcd_rect);
+
+        glUseProgram(app->renderer.program);
+        if (app->renderer.aa_width_loc >= 0) {
+            glUniform2f(app->renderer.aa_width_loc, 1.0f / lcd_scale, 1.0f / lcd_scale);
+        }
+
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, app->renderer.texture);
+        glTexSubImage2D(
+            GL_TEXTURE_2D, 0, 0, 0,
+            SCREEN_WIDTH, SCREEN_HEIGHT,
+            GL_RGBA, GL_UNSIGNED_BYTE,
+            get_canvas_buffer()
+        );
+
+        glBindVertexArray(app->renderer.vao);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    if (app->dbg.debugger_enabled) {
+        if (layout->code_rect.w > 0 && layout->code_rect.h > 0) {
+            glViewport(layout->code_rect.x, layout->code_rect.y, layout->code_rect.w, layout->code_rect.h);
+            set_scissor_rect(layout->code_rect);
+
+            /* Dark gray background for the code viewer */
+            glClearColor(0.12f, 0.12f, 0.13f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            dbg_draw_source(&app->dbg, (float)layout->code_rect.w, (float)layout->code_rect.h);
+        }
+
+        if (layout->reg_rect.w > 0 && layout->reg_rect.h > 0) {
+            glViewport(layout->reg_rect.x, layout->reg_rect.y, layout->reg_rect.w, layout->reg_rect.h);
+            set_scissor_rect(layout->reg_rect);
+            dbg_draw_registers(&app->dbg, (float)layout->reg_rect.w, (float)layout->reg_rect.h);
+        }
+    }
+
+    glDisable(GL_SCISSOR_TEST);
+    SDL_GL_SwapWindow(app->window);
+}
+
+static bool run_frame(AppContext *app) {
+    int window_w = 0;
+    int window_h = 0;
+    SDL_GetWindowSizeInPixels(app->window, &window_w, &window_h);
+
+    Layout layout = compute_layout(app->dbg.debugger_enabled, window_w, window_h);
+
+    if (!process_events(app, &layout, window_w, window_h)) return false;
+    step_simulation(app);
+    update_audio(&g_pc, app->audio_stream);
+    render_frame(app, &layout, window_w, window_h);
+    return true;
+}
+
+int main(int argc, char *argv[]) {
+    int exit_code = 1;
+    CliOptions opts;
+    if (!parse_args(argc, argv, &opts)) {
+        return 1;
+    }
+
+    AppContext app;
+    if (!init_app(&app, &opts)) {
+        goto cleanup;
+    }
+
+    while (run_frame(&app));
+
+    exit_code = 0;
+
+cleanup:
+    cleanup_app(&app);
+    return exit_code;
 }
 
 #endif // TARGET_DESKTOP
