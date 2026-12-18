@@ -8,39 +8,12 @@
 #include "cpu_8085.c"
 #include "pc8201_arch.c"
 
-#ifdef TARGET_DESKTOP
-
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
-
-typedef struct {
-    int x, y, w, h; /* Bottom-up OpenGL viewport coordinates (y = 0 at bottom) */
-} IntRect;
-
-typedef struct {
-    float x, y, w, h;
-} FloatRect;
-
-static inline bool PointInsideFloatRect(float x, float y, FloatRect rect) {
-    return x >= rect.x && x < rect.x + rect.w
-        && y >= rect.y && y < rect.y + rect.h;
-}
-
-typedef struct {
-    bool is_y;
-    float percentage;
-} LayAxisSplit;
-
-typedef struct {
-    IntRect lcd_rect;
-    IntRect code_rect;
-    IntRect reg_rect;
-    IntRect mem_rect;
-} Layout;
 
 #include "gl_loader.c"
 #include "debugger.c"
@@ -573,8 +546,8 @@ static bool process_events(AppContext *app, const Layout *layout, int window_w, 
             }
         } else if (app->dbg.debugger_enabled && layout->code_rect.h > 0) {
             float code_top_y = (float)(window_h - (layout->code_rect.y + layout->code_rect.h));
-            FloatRect area = { layout->code_rect.x, code_top_y, layout->code_rect.w, layout->code_rect.h };
-            dbg_handle_event(&app->dbg, &event, area);
+            IntRect view = { layout->code_rect.x, code_top_y, layout->code_rect.w, layout->code_rect.h };
+            dbg_handle_event(&app->dbg, &event, view);
         }
     }
 
@@ -628,6 +601,7 @@ static void step_simulation(AppContext *app) {
 static void set_scissor_rect(IntRect r) {
     if (r.w < 0) r.w = 0;
     if (r.h < 0) r.h = 0;
+    glViewport(r.x, r.y, r.w, r.h);
     glScissor(r.x, r.y, r.w, r.h);
 }
 
@@ -712,16 +686,17 @@ static Layout compute_layout(bool debugger_enabled, int window_w, int window_h) 
     if (window_h < 1) window_h = 1;
 
     Layout layout = {0};
-    const int outer_pad = 6;
-    const int gap = 6;
-    const int panel_pad = 4;
-
-    IntRect root = rect_pad((IntRect){ 0, 0, window_w, window_h }, outer_pad);
-
+    IntRect root = { 0, 0, window_w, window_h };
     if (!debugger_enabled) {
         layout.lcd_rect = rect_fit_aspect(root, SCREEN_WIDTH, SCREEN_HEIGHT, true, true);
         return layout;
     }
+
+    const int outer_pad = 6;
+    const int gap = 6;
+    const int panel_pad = 2;
+
+    root = rect_pad(root, outer_pad);
 
     IntRect left_col, right_col;
     rect_split_h(root, (root.w * 2) / 3, gap, &left_col, &right_col);
@@ -745,62 +720,51 @@ static Layout compute_layout(bool debugger_enabled, int window_w, int window_h) 
 
     return layout;
 }
+
+static void draw_lcd(AppContext *app, IntRect view) {
+    if (view.w <= 0 || view.h <= 0) return;
+
+    float lcd_scale = (float)view.w / (float)SCREEN_WIDTH;
+    if (lcd_scale <= 0.0f) {
+        lcd_scale = 1.0f;
+    }
+
+    set_scissor_rect(view);
+
+    glUseProgram(app->renderer.program);
+    if (app->renderer.aa_width_loc >= 0) {
+        glUniform2f(app->renderer.aa_width_loc, 1.0f / lcd_scale, 1.0f / lcd_scale);
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, app->renderer.texture);
+    glTexSubImage2D(
+        GL_TEXTURE_2D, 0, 0, 0,
+        SCREEN_WIDTH, SCREEN_HEIGHT,
+        GL_RGBA, GL_UNSIGNED_BYTE,
+        get_canvas_buffer()
+    );
+
+    glBindVertexArray(app->renderer.vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
 static void render_frame(AppContext *app, const Layout *layout, int window_w, int window_h) {
     /* Clear the entire window once before restricting draws with scissor rects */
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, window_w, window_h);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    // glClearColor(0.83f, 0.82f, 0.78f, 1.0f);
+    glClearColor(0.12f, 0.12f, 0.12f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     glEnable(GL_SCISSOR_TEST);
-
-    if (layout->lcd_rect.w > 0 && layout->lcd_rect.h > 0) {
-        float lcd_scale = (float)layout->lcd_rect.w / (float)SCREEN_WIDTH;
-        if (lcd_scale <= 0.0f) {
-            lcd_scale = 1.0f;
-        }
-
-        glViewport(layout->lcd_rect.x, layout->lcd_rect.y, layout->lcd_rect.w, layout->lcd_rect.h);
-        set_scissor_rect(layout->lcd_rect);
-
-        glUseProgram(app->renderer.program);
-        if (app->renderer.aa_width_loc >= 0) {
-            glUniform2f(app->renderer.aa_width_loc, 1.0f / lcd_scale, 1.0f / lcd_scale);
-        }
-
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, app->renderer.texture);
-        glTexSubImage2D(
-            GL_TEXTURE_2D, 0, 0, 0,
-            SCREEN_WIDTH, SCREEN_HEIGHT,
-            GL_RGBA, GL_UNSIGNED_BYTE,
-            get_canvas_buffer()
-        );
-
-        glBindVertexArray(app->renderer.vao);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    }
-
+    draw_lcd(app, layout->lcd_rect);
     if (app->dbg.debugger_enabled) {
-        if (layout->code_rect.w > 0 && layout->code_rect.h > 0) {
-            glViewport(layout->code_rect.x, layout->code_rect.y, layout->code_rect.w, layout->code_rect.h);
-            set_scissor_rect(layout->code_rect);
-
-            /* Dark gray background for the code viewer */
-            glClearColor(0.12f, 0.12f, 0.13f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-
-            dbg_draw_source(&app->dbg, (float)layout->code_rect.w, (float)layout->code_rect.h);
-        }
-
-        if (layout->reg_rect.w > 0 && layout->reg_rect.h > 0) {
-            glViewport(layout->reg_rect.x, layout->reg_rect.y, layout->reg_rect.w, layout->reg_rect.h);
-            set_scissor_rect(layout->reg_rect);
-            dbg_draw_registers(&app->dbg, (float)layout->reg_rect.w, (float)layout->reg_rect.h);
-        }
+        dbg_draw_source(&app->dbg, layout->code_rect);
+        dbg_draw_registers(&app->dbg, layout->reg_rect);
     }
-
     glDisable(GL_SCISSOR_TEST);
+
     SDL_GL_SwapWindow(app->window);
 }
 
@@ -838,5 +802,3 @@ cleanup:
     cleanup_app(&app);
     return exit_code;
 }
-
-#endif // TARGET_DESKTOP

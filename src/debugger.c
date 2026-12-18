@@ -10,6 +10,14 @@
 #include "dejavu_sans_mono_ttf.h"
 
 #define MAX_FILES 64
+#define FIRST_ADDRESS_UNINITIALIZED -1
+#define DEBUGGER_MAX_GLYPH_INSTANCES 16384
+#define DEBUGGER_MAX_FILES 64
+
+typedef struct { float r, g, b, a; } Color;
+
+const Color color_source_viewer_bg = { 0.2f, 0.2f, 0.2f, 1.0f };
+const Color color_source_viewer_text = { 0.92f, 0.86f, 0.4f, 1.0f };
 
 typedef struct {
     char *path;
@@ -66,7 +74,90 @@ typedef struct {
 
     GLint u_viewport_size;
     GLint u_font_atlas;
+
+    GlyphInstance instances[DEBUGGER_MAX_GLYPH_INSTANCES];
+    size_t instance_count;
 } GlyphRenderer;
+
+
+typedef struct {
+    uint32_t file_index;
+    uint32_t line_start;
+    uint32_t line_end;
+    int32_t first_address;
+} DbgLine;
+
+typedef struct {
+    DbgLine *items;
+    size_t line_count;
+    size_t line_capacity;
+    size_t max_line_len;
+} DbgLines;
+
+typedef struct {
+    const char *path;
+    const uint8_t *data; /* Owned file bytes */
+    size_t size;
+
+    DbgLines lines;
+} DbgFile;
+
+typedef struct {
+    bool run_pause;
+    bool step_into;
+    bool step_out;
+    bool step_over;
+} DbgInput;
+
+
+typedef struct {
+    int x, y, w, h; /* Bottom-up OpenGL viewport coordinates (y = 0 at bottom) */
+} IntRect;
+
+typedef struct {
+    float x, y, w, h;
+} FloatRect;
+
+static inline bool PointInsideIntRect(float x, float y, IntRect rect) {
+    return x >= rect.x && x < rect.x + rect.w
+        && y >= rect.y && y < rect.y + rect.h;
+}
+
+typedef struct {
+    bool is_y;
+    float percentage;
+} LayAxisSplit;
+
+typedef struct {
+    IntRect lcd_rect;
+    IntRect code_rect;
+    IntRect reg_rect;
+    IntRect mem_rect;
+} Layout;
+
+typedef struct {
+    Pc8201 *pc;
+
+    FontAtlas font;
+    GlyphRenderer renderer;
+    bool initialized;
+
+    const char *src_dir; // Base path to search for source files from
+
+    DbgFile files[DEBUGGER_MAX_FILES];
+    uint32_t file_count;
+    uint32_t file_index; // Currently viewed file
+
+    DbgInput input;
+
+    bool debugger_enabled;
+    bool paused; // If true, enables auto scroll to active line
+    uint32_t scroll_line;
+    uint32_t scroll_col;
+    float wheel_line_remainder;
+    float wheel_col_remainder;
+} Dbg;
+
 
 static bool font_atlas_bake_ascii(
     FontAtlas *atlas,
@@ -330,14 +421,10 @@ static bool glyph_renderer_init(GlyphRenderer *gr, size_t max_instances) {
     return true;
 }
 
-static void glyph_renderer_draw(
-    GlyphRenderer *gr,
-    const GlyphInstance *instances,
-    size_t count,
-    GLuint atlas_tex,
-    float view_w,
-    float view_h)
-{
+static void glyph_renderer_draw(GlyphRenderer *gr, GLuint atlas_tex, IntRect view) {
+    const GlyphInstance *instances = gr->instances;
+    size_t count = gr->instance_count;
+
     if (count == 0) return;
     if (count > gr->max_instances) count = gr->max_instances;
 
@@ -345,7 +432,7 @@ static void glyph_renderer_draw(
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     glUseProgram(gr->program);
-    glUniform2f(gr->u_viewport_size, view_w, view_h);
+    glUniform2f(gr->u_viewport_size, (float)view.w, (float)view.h);
 
     glActiveTexture(GL_TEXTURE1); /* Keep GL_TEXTURE0 free for your LCD texture */
     glBindTexture(GL_TEXTURE_2D, atlas_tex);
@@ -363,65 +450,6 @@ static void glyph_renderer_draw(
     glDisable(GL_BLEND);
 }
 
-#define DEBUGGER_MAX_INSTANCES 16384
-#define DEBUGGER_MAX_FILES 64
-
-typedef struct {
-    uint32_t file_index;
-    uint32_t line_start;
-    uint32_t line_end;
-    int32_t first_address;
-} DbgLine;
-
-typedef struct {
-    DbgLine *items;
-    size_t line_count;
-    size_t line_capacity;
-    size_t max_line_len;
-} DbgLines;
-
-typedef struct {
-    const char *path;
-    const uint8_t *data; /* Owned file bytes */
-    size_t size;
-
-    DbgLines lines;
-} DbgFile;
-
-typedef struct {
-    bool run_pause;
-    bool step_into;
-    bool step_out;
-    bool step_over;
-} DbgInput;
-
-typedef struct {
-    Pc8201 *pc;
-
-    FontAtlas font;
-    GlyphRenderer renderer;
-    GlyphInstance instances[DEBUGGER_MAX_INSTANCES];
-    size_t instance_count;
-    bool initialized;
-
-    const char *src_dir; // Base path to search for source files from
-
-    DbgFile files[DEBUGGER_MAX_FILES];
-    uint32_t file_count;
-    uint32_t file_index; // Currently viewed file
-
-    DbgInput input;
-
-    bool debugger_enabled;
-    bool paused; // If true, enables auto scroll to active line
-    uint32_t scroll_line;
-    uint32_t scroll_col;
-    float wheel_line_remainder;
-    float wheel_col_remainder;
-} Dbg;
-
-#define FIRST_ADDRESS_UNINITIALIZED -1
-
 static bool dbg_load_bin_debug_map(Dbg *dbg, const char *bin_path);
 
 static bool dbg_init(Dbg *dbg, Pc8201 *pc, const char *debug_map_path) {
@@ -433,7 +461,7 @@ static bool dbg_init(Dbg *dbg, Pc8201 *pc, const char *debug_map_path) {
     if (!debugger_load_font(&dbg->font, 21.0f, 512, 512)) {
         return false;
     }
-    if (!glyph_renderer_init(&dbg->renderer, DEBUGGER_MAX_INSTANCES)) {
+    if (!glyph_renderer_init(&dbg->renderer, DEBUGGER_MAX_GLYPH_INSTANCES)) {
         return false;
     }
 
@@ -546,29 +574,29 @@ static uint32_t dbg_clamp_u32(uint32_t v, uint32_t lo, uint32_t hi) {
 static void push_source_slice(
     Dbg *dbg,
     const char *text,
-    size_t len,
+    uint32_t len,
     uint32_t scroll_col,
     float start_x,
     float row_top_y,
     float max_x,
     float r, float g, float b, float a) {
-    if (!text || (size_t)scroll_col >= len) return;
+    if (!text || scroll_col >= len) return;
 
     const FontAtlas *atlas = &dbg->font;
-    GlyphInstance *out_instances = dbg->instances;
-    size_t *out_count = &dbg->instance_count;
-    size_t max_instances = DEBUGGER_MAX_INSTANCES;
+    GlyphInstance *out_instances = dbg->renderer.instances;
+    size_t *out_count = &dbg->renderer.instance_count;
+    size_t max_instances = DEBUGGER_MAX_GLYPH_INSTANCES;
 
     float cursor_x = start_x;
     float baseline_y = row_top_y + atlas->pixel_height;
 
-    for (size_t i = (size_t)scroll_col; i < len; ++i) {
+    for (uint32_t i = scroll_col; i < len; ++i) {
         /* No line wrapping: stop before exceeding right edge */
         if (cursor_x + atlas->glyph_w > max_x) {
             break;
         }
 
-        unsigned char uc = (unsigned char)text[i];
+        uint8_t uc = (uint8_t)text[i];
         if (uc >= ATLAS_FIRST_CHAR && uc < ATLAS_FIRST_CHAR + ATLAS_CHAR_COUNT) {
             if (*out_count >= max_instances) {
                 break;
@@ -599,42 +627,56 @@ static void push_source_slice(
     }
 }
 
-static void dbg_clamp_scroll_file(Dbg *dbg, const DbgFile *file, float view_w, float view_h) {
+static void dbg_clamp_scroll_file(Dbg *dbg, const DbgFile *file, IntRect view) {
     if (!dbg || !file || dbg->font.glyph_w <= 0.0f || dbg->font.line_h <= 0.0f) return;
 
     float text_x = dbg->font.glyph_w * 4.0f;
-    float text_w = view_w - text_x - 8.0f;
+    float text_w = view.w - text_x - 8.0f;
 
-    uint32_t visible_cols = (text_w > dbg->font.glyph_w)
-        ? (uint32_t)(text_w / dbg->font.glyph_w) : 1u;
-    uint32_t visible_rows = (view_h > dbg->font.line_h)
-        ? (uint32_t)(view_h / dbg->font.line_h) : 1u;
+    uint32_t visible_cols = (text_w > dbg->font.glyph_w) ? (uint32_t)(text_w / dbg->font.glyph_w) : 1u;
+    uint32_t visible_rows = (view.h > dbg->font.line_h) ? (uint32_t)(view.h / dbg->font.line_h) : 1u;
 
-    uint32_t max_line = (file->lines.line_count > visible_rows)
-        ? (uint32_t)(file->lines.line_count - visible_rows) : 0u;
+    uint32_t max_line = (file->lines.line_count > visible_rows) ? (uint32_t)(file->lines.line_count - visible_rows) : 0u;
     dbg->scroll_line = dbg_clamp_u32(dbg->scroll_line, 0u, max_line);
 
-    uint32_t max_col = (file->lines.max_line_len > visible_cols)
-        ? (uint32_t)(file->lines.max_line_len - visible_cols) : 0u;
+    uint32_t max_col = (file->lines.max_line_len > visible_cols) ? (uint32_t)(file->lines.max_line_len - visible_cols) : 0u;
     dbg->scroll_col = dbg_clamp_u32(dbg->scroll_col, 0u, max_col);
 }
 
-static void dbg_draw_source(Dbg *dbg, float view_w, float view_h) {
+static void set_scissor_rect(IntRect r);
+
+static void dbg_draw_source(Dbg *dbg, IntRect view) {
     if (!dbg || !dbg->initialized || dbg->file_count == 0) return;
+    if (view.w <= 0 || view.h <= 0) return;
+
+
+    set_scissor_rect(view);
+    /* Dark gray background for the code viewer */
+    float r = color_source_viewer_bg.r;
+    float g = color_source_viewer_bg.g;
+    float b = color_source_viewer_bg.b;
+    float a = color_source_viewer_bg.a;
+    glClearColor(r, g, b, a);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    r = color_source_viewer_text.r;
+    g = color_source_viewer_text.g;
+    b = color_source_viewer_text.b;
+    a = color_source_viewer_text.a;
 
     /* For now, draw the first loaded file (index 0) */
     const DbgFile *file = &dbg->files[0];
     if (!file->data || file->size == 0 || file->lines.line_count == 0) return;
 
-    dbg_clamp_scroll_file(dbg, file, view_w, view_h);
-    dbg->instance_count = 0;
+    dbg_clamp_scroll_file(dbg, file, view);
+    dbg->renderer.instance_count = 0;
 
-    uint32_t visible_rows = (uint32_t)(view_h / dbg->font.line_h);
+    uint32_t visible_rows = (uint32_t)(view.h / dbg->font.line_h);
     uint32_t start_line = dbg->scroll_line - visible_rows / 2;
 
     float gutter_x = 8.0f;
     float text_x   = dbg->font.glyph_w * 4.0f;
-    float max_x    = view_w - 8.0f;
+    float max_x    = view.w - 8.0f;
 
     for (uint32_t row = 0; row < visible_rows; ++row) {
         uint32_t line_idx = start_line + row;
@@ -647,10 +689,10 @@ static void dbg_draw_source(Dbg *dbg, float view_w, float view_h) {
         float row_y = (float)row * dbg->font.line_h;
 
         if (dbg->pc->breakpoints[line->first_address] == BP_PERM) {
-            push_text_line(&dbg->font, dbg->instances, &dbg->instance_count,
-                           DEBUGGER_MAX_INSTANCES, "*",
+            push_text_line(&dbg->font, dbg->renderer.instances, &dbg->renderer.instance_count,
+                           DEBUGGER_MAX_GLYPH_INSTANCES, "*",
                            gutter_x, row_y, text_x,
-                           1.0f, 0.25f, 0.25f, 1.0f);
+                           r, g, b, a);
         }
 
         if ((size_t)line->line_start <= (size_t)line->line_end && (size_t)line->line_end <= file->size) {
@@ -667,49 +709,51 @@ static void dbg_draw_source(Dbg *dbg, float view_w, float view_h) {
         }
     }
 
-    glyph_renderer_draw(&dbg->renderer,
-                        dbg->instances,
-                        dbg->instance_count,
-                        dbg->font.texture,
-                        view_w,
-                        view_h);
+    glyph_renderer_draw(&dbg->renderer, dbg->font.texture, view);
 }
 
-static void dbg_draw_registers(Dbg *dbg, float view_w, float view_h) {
+static void dbg_draw_registers(Dbg *dbg, IntRect view) {
     if (!dbg || !dbg->initialized) return;
+    if (view.w <= 0 || view.h <= 0) return;
+
+    set_scissor_rect(view);
 
     Cpu8085 *cpu = &dbg->pc->cpu;
 
     static char buf[512] = {0};
     float text_x   = dbg->font.glyph_w * 4.0f;
-    float max_x    = view_w - 8.0f;
-    float row_y    = 5 * dbg->font.line_h;
+    float max_x    = view.w - 8.0f;
+    float row_y    = 0 * dbg->font.line_h;
     int len;
 
-    dbg->instance_count = 0;
+    dbg->renderer.instance_count = 0;
+
+    float r = 0.92f;
+    float g = 0.87f;
+    float b = 0.05f;
 
     len = snprintf(buf, sizeof(buf), "A: %02X", cpu->a);
-    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, r, g, b, 1.0f);
 
     row_y += dbg->font.line_h;
     len = snprintf(buf, sizeof(buf), "BC: %04X  B: %02X C: %02X", ((uint16_t)cpu->b << 8) | cpu->c, cpu->b, cpu->c);
-    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, r, g, b, 1.0f);
 
     row_y += dbg->font.line_h;
     len = snprintf(buf, sizeof(buf), "DE: %04X  D: %02X E: %02X", ((uint16_t)cpu->d << 8) | cpu->e, cpu->d, cpu->e);
-    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, r, g, b, 1.0f);
 
     row_y += dbg->font.line_h;
     len = snprintf(buf, sizeof(buf), "HL: %04X  H: %02X L: %02X", ((uint16_t)cpu->h << 8) | cpu->l, cpu->h, cpu->l);
-    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, r, g, b, 1.0f);
 
     row_y += dbg->font.line_h;
     len = snprintf(buf, sizeof(buf), "PC: %04X", cpu->pc);
-    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, r, g, b, 1.0f);
 
     row_y += dbg->font.line_h;
     len = snprintf(buf, sizeof(buf), "SP: %04X", cpu->sp);
-    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);    row_y += dbg->font.line_h;
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, r, g, b, 1.0f);    row_y += dbg->font.line_h;
 
     row_y += dbg->font.line_h;
     len = snprintf(buf, sizeof(buf), "S: %c  Z: %c  AC: %c  P: %c  CY: %c",
@@ -718,14 +762,9 @@ static void dbg_draw_registers(Dbg *dbg, float view_w, float view_h) {
         (cpu->flags.ac) ? '1' : '0',
         (cpu->flags.p)  ? '1' : '0',
         (cpu->flags.cy) ? '1' : '0');
-    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, 0.90f, 0.92f, 0.5f, 1.0f);
+    push_source_slice(dbg, buf, len, 0, text_x, row_y, max_x, r, g, b, 1.0f);
 
-    glyph_renderer_draw(&dbg->renderer,
-                        dbg->instances,
-                        dbg->instance_count,
-                        dbg->font.texture,
-                        view_w,
-                        view_h);
+    glyph_renderer_draw(&dbg->renderer, dbg->font.texture, view);
 
 }
 
@@ -741,7 +780,7 @@ static uint32_t add_scroll_delta(uint32_t current, int64_t delta) {
     return (uint32_t)next;
 }
 
-static void dbg_handle_event(Dbg *dbg, const SDL_Event *event, FloatRect area) {
+static void dbg_handle_event(Dbg *dbg, const SDL_Event *event, IntRect view) {
     if (!dbg || !dbg->initialized || dbg->file_count == 0) return;
 
     DbgFile *file = &dbg->files[0];
@@ -750,7 +789,7 @@ static void dbg_handle_event(Dbg *dbg, const SDL_Event *event, FloatRect area) {
     if (event->type == SDL_EVENT_MOUSE_WHEEL) {
         float mx = event->wheel.mouse_x;
         float my = event->wheel.mouse_y;
-        if (!PointInsideFloatRect(mx, my, area)) {
+        if (!PointInsideIntRect(mx, my, view)) {
             return;
         }
 
@@ -774,19 +813,19 @@ static void dbg_handle_event(Dbg *dbg, const SDL_Event *event, FloatRect area) {
         dbg->scroll_line = add_scroll_delta(dbg->scroll_line, lines);
         dbg->scroll_col  = add_scroll_delta(dbg->scroll_col, cols);
 
-        dbg_clamp_scroll_file(dbg, file, area.w, area.h);
+        dbg_clamp_scroll_file(dbg, file, view);
     }
     else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_LEFT) {
         float mx = event->button.x;
         float my = event->button.y;
-        if (!PointInsideFloatRect(mx, my, area)) {
+        if (!PointInsideIntRect(mx, my, view)) {
             return;
         }
 
         if (dbg->font.line_h <= 0.0f) return;
 
-        uint32_t visible_rows = (uint32_t)(area.h / dbg->font.line_h);
-        uint32_t clicked_row = (uint32_t)((my - area.y) / dbg->font.line_h);
+        uint32_t visible_rows = (uint32_t)(view.h / dbg->font.line_h);
+        uint32_t clicked_row = (uint32_t)((my - view.y) / dbg->font.line_h);
         clicked_row -= visible_rows / 2;
         uint32_t line_idx = dbg->scroll_line + clicked_row;
 
