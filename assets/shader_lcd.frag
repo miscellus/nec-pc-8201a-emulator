@@ -55,14 +55,17 @@ void main() {
     vec2 uv = v_texCoord;
     vec2 pixelCoord = uv * u_resolution;
 
-    float edgeDist = min(
-        min(uv.x, 1.0 - uv.x),
-        min(uv.y, 1.0 - uv.y)
-    );
-    float edgeFalloff = smoothstep(0.0, 0.12, edgeDist);
+    // Normalized aspect rect where largest axis == 1.0
+    vec2 ar = u_resolution / max(u_resolution.x, u_resolution.y);
+    vec2 st = uv * ar;
 
-    float light = 0.96 + dot(uv - 0.5, vec2(0.10, -0.10));
-    vec3 color = u_colorBg * light * mix(0.78, 1.0, edgeFalloff);
+    // Uniform border vignette in aspect-corrected space
+    float edgeDist = min(min(st.x, ar.x - st.x), min(st.y, ar.y - st.y));
+    float edgeFalloff = smoothstep(0.0, 0.01, edgeDist);
+
+    // Center lighting around ar * 0.5 instead of 0.5
+    float light = 0.96 + dot(st - ar * 0.5, vec2(0.10, -0.10));
+    vec3 color = u_colorBg * light * mix(0.8, 1.0, edgeFalloff);
 
     // Keep the surface texture subtle; strong noise tends to look digital.
     color += hash(gl_FragCoord.xy) * 0.08;

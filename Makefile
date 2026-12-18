@@ -27,8 +27,8 @@ LDFLAGS_WIN32 := # TODO
 LDFLAGS := ${LDFLAGS_${PLATFORM}}
 
 SOURCES := \
-	src/pc8201_emulator.c \
-	src/pc8201_emulator.h \
+	src/sdl_emulator.c \
+	src/sdl_emulator.h \
 	src/cpu_8085.c \
 	src/cpu_8085.h \
 	src/gl_loader.c \
